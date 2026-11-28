@@ -64,12 +64,20 @@ class RateLimitMiddleware
         $key = 'rate_limit:' . md5($ip);
 
         // [MODIFIED] 核心逻辑：使用 Redis 的 INCR 和 EXPIRE
-        // 1. 原子性地增加计数器
+        // 1. 原子性地增加计数器；2. 窗口内第一个请求设置过期时间
         $currentCount = $this->redis->incr($key);
-
-        // 2. 如果是窗口内的第一个请求 (incr 返回 1)，则设置过期时间
         if ($currentCount === 1) {
             $this->redis->expire($key, $this->period);
+        } else {
+            // 兜底：INCR 与 EXPIRE 非原子，若第一步后进程中断/EXPIRE 丢失，
+            // key 会永不过期导致该 IP 永久 429。检测无 TTL 时补设。
+            try {
+                if (-1 === $this->redis->ttl($key)) {
+                    $this->redis->expire($key, $this->period);
+                }
+            } catch (\Throwable $e) {
+                // TTL 探测失败不阻断限流判断
+            }
         }
 
         // 3. 检查是否超过限制

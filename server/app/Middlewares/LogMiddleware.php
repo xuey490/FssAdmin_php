@@ -38,7 +38,11 @@ class LogMiddleware
 		$authAttr = $attributes[Log::class] ?? null;
 		
 		
-		$level = $authAttr->level ?? 'info';
+        // level 白名单：非法 level 会导致 app('log')->{$level}() 报错
+		$allowedLevels = ['debug', 'info', 'notice', 'warning', 'error'];
+		$level = in_array((string) ($authAttr->level ?? 'info'), $allowedLevels, true)
+			? (string) ($authAttr->level ?? 'info')
+			: 'info';
 		
         // 1. 记录开始时间
         $startTime = microtime(true);
@@ -74,7 +78,11 @@ class LogMiddleware
         // 假设 Log 注解可以通过某种方式传递 level，这里默认用 info
         // 如果想动态调用，可以使用 app('log')->{$level}($message, $logContext)
         //app('log')->info($message, $logContext);
-		app('log')->{$level}($message, $logContext);
+        try {
+			app('log')->{$level}($message, $logContext);
+        } catch (\Throwable $e) {
+            // 日志失败不影响已生成的响应
+        }
 
         return $response;
     }

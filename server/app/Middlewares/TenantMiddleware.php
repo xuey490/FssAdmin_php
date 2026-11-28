@@ -86,10 +86,11 @@ class TenantMiddleware implements MiddlewareInterface
         $tenantSource = $tenantResult['source'];
         $userId = $this->resolveUserId($request);
 
-        // 从 Header/Query 参数获取的租户ID需要进行用户归属校验
-        if ($tenantId !== null && in_array($tenantSource, ['header', 'query'], true) && $userId !== null) {
-            if (!SysUserTenant::isUserInTenant($userId, $tenantId)) {
-                // 用户不属于该租户，拒绝使用该租户ID
+        // 从 Header/Query 参数获取的租户ID需要进行用户归属校验；
+        // 匿名请求（userId=null）同样丢弃外部来源租户，防止伪造 X-Tenant-ID 进入上下文
+        if ($tenantId !== null && in_array($tenantSource, ['header', 'query'], true)) {
+            if ($userId === null || !SysUserTenant::isUserInTenant($userId, $tenantId)) {
+                // 未登录或用户不属于该租户，拒绝使用该租户ID
                 $tenantId = null;
             }
         }

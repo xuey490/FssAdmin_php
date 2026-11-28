@@ -78,7 +78,14 @@ class PermissionMiddleware
                     return false; // Deny: explicit route accessed via auto-route
                 }
             } catch (\Throwable $e) {
-                // Ignore reflection errors
+                // 反射失败：fail-closed 并记录（原实现静默放行，构成授权旁路面）
+                error_log(sprintf(
+                    '[PermissionMiddleware] 路由反射失败已拒绝 controller=%s method=%s: %s',
+                    (string) $controller,
+                    (string) $method,
+                    $e->getMessage()
+                ));
+                return false;
             }
         }
 

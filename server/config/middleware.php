@@ -85,6 +85,34 @@ return [
 		'enabled' => env('APP_DEBUG' , false),
 	],
 
+    // XSS 过滤（XssFilterMiddleware）
+    // allowed_html：允许入库的富文本标签与属性白名单（HTMLPurifier）。
+    // 为空数组时降级为全量 strip_tags（纯文本入库，富文本内容会被剥掉）。
+    // 标签属性写法参考 app/Common/RichTextSanitizer.php。
+    'xss' => [
+        'enabled' => true,
+        // 注意：仅可包含 HTMLPurifier HTML 模块已定义的标签（HTML 4.01 集 + Legacy 的 s/strike/u 等）。
+        // 未知标签（如 video/audio/figure/figcaption 等 HTML5 标签）会在定义 setup 时触发
+        // E_USER_WARNING，被框架错误处理器升级为异常后会使 HTML 命名空间锁残留，导致后续请求 500。
+        // 需要这些标签时须先注册 HTML5 模块（HTML.DefinitionID + HTML5Module）。
+        'allowed_html' => [
+            'p', 'br', 'hr', 'b', 'strong', 'i', 'em', 'u', 's', 'strike',
+            'blockquote', 'pre', 'code', 'sup', 'sub',
+            'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+            'ul', 'ol', 'li',
+            'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th', 'caption',
+            'img[src|alt|width|height]',
+            'a[href|title|target|rel]',
+            'span[style]', 'div[style]',
+        ],
+        'allowed_css' => [
+            'text-align', 'font-weight', 'font-style', 'text-decoration',
+            'color', 'background-color', 'font-size', 'line-height',
+            'margin', 'margin-left', 'margin-right', 'padding',
+            'width', 'height', 'float', 'border', 'border-collapse',
+        ],
+    ],
+
     // 安全响应头（对用户无感，纯增强）
     'security_headers' => [
         'enabled'            => true,

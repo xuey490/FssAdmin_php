@@ -26,15 +26,20 @@ class MethodOverrideMiddleware implements MiddlewareInterface
         // dump('--- 进入 MiddlewareMethodOverride (中间件) ---');
         // 检查是否是 POST 请求，并且包含 _method 参数
         if ($request->isMethod('POST') && $request->request->has('_method')) {
-            $method = strtoupper($request->request->get('_method'));
-            // 允许的 HTTP 方法
-            $allowedMethods = ['PUT', 'DELETE', 'PATCH'];
+            $rawMethod = $request->request->get('_method');
 
-            if (in_array($method, $allowedMethods)) {
-                // 重写请求方法
-                $request->setMethod($method);
-                // 从请求参数中移除 _method
-                $request->request->remove('_method');
+            // _method 传数组时 strtoupper 触发 TypeError，仅接受字符串
+            if (is_string($rawMethod)) {
+                $method = strtoupper($rawMethod);
+                // 允许的 HTTP 方法
+                $allowedMethods = ['PUT', 'DELETE', 'PATCH'];
+
+                if (in_array($method, $allowedMethods, true)) {
+                    // 重写请求方法
+                    $request->setMethod($method);
+                    // 从请求参数中移除 _method
+                    $request->request->remove('_method');
+                }
             }
         }
 
