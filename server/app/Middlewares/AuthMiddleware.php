@@ -35,7 +35,6 @@ class AuthMiddleware
         // 白名单之外的所有请求都必须验证 token
 
         $accessToken = $this->extractAccessToken($request);
-		$db = app('db');
         if (! $accessToken) {
             $this->debugLog('[AuthMiddleware] 401 - 无access_token', [
                 'path' => $request->getPathInfo(),
@@ -186,7 +185,7 @@ class AuthMiddleware
 
             // 2️⃣ 签发新 access token（保留关键 claims，避免续期后角色/租户丢失）
             $newClaims = ['uid' => $uid];
-            foreach (['name', 'nickname', 'tenant_id', 'role', 'roles'] as $key) {
+            foreach (['name', 'nickname', 'tenant_id', 'role', 'roles', 'user_type', 'student_id'] as $key) {
                 if (array_key_exists($key, $oldClaims)) {
                     $newClaims[$key] = $oldClaims[$key];
                 }

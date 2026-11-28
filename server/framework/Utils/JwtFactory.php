@@ -302,8 +302,10 @@ class JwtFactory
 	/*
 	* 生成 Refresh Token
 	*/
-	public function issueRefreshToken(int $userId, int $ttl = 604800): string
+	public function issueRefreshToken(int $userId, ?int $ttl = null): string
 	{
+		// 默认读取 jwt.refresh_ttl 配置（原硬编码 7 天使配置成为死配置）
+		$ttl ??= (int) (function_exists('config') ? config('jwt.refresh_ttl', 604800) : 604800);
 		$refreshToken = bin2hex(random_bytes(64));
 		$hash         = hash('sha256', $refreshToken);
 
@@ -352,6 +354,28 @@ class JwtFactory
 
 		// 2. 生成新 token
 		return $this->issueRefreshToken((int) $userId);
+	}
+
+	/**
+	 * 吊销 Refresh Token（登出时调用）
+	 *
+	 * 一次性删除 refresh:token:{hash} 映射与 user:refresh_tokens:{uid} 集合成员，
+	 * 防止被盗 refresh token 在登出后继续换新 token。
+	 *
+	 * @param string $refreshToken 原始 refresh token
+	 * @return void
+	 */
+	public function revokeRefreshToken(string $refreshToken): void
+	{
+		$hash  = hash('sha256', $refreshToken);
+		$redis = app('redis.client');
+
+		$userId = $redis->get("refresh:token:{$hash}");
+		if ($userId !== false && $userId !== null) {
+			$redis->srem("user:refresh_tokens:{$userId}", $hash);
+		}
+
+		$redis->del("refresh:token:{$hash}");
 	}
 
 

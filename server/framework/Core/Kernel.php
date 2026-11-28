@@ -47,6 +47,8 @@ class Kernel
 
         $this->setupTimezone();
 
+        $this->setupTrustedProxies();
+
         $this->setupExceptionHandling();
 
         $this->booted = true;
@@ -64,6 +66,22 @@ class Kernel
     private function setupContainerAlias(): void
     {
         App::setContainer($this->container);
+    }
+
+    // 1.5 配置可信代理（仅当 config/security.php trusted_proxies 非空时生效）
+    private function setupTrustedProxies(): void
+    {
+        $proxies = \Framework\Utils\ClientIpResolver::getTrustedProxies();
+        if ($proxies === []) {
+            return;
+        }
+
+        \Symfony\Component\HttpFoundation\Request::setTrustedProxies(
+            $proxies,
+            \Symfony\Component\HttpFoundation\Request::HEADER_X_FORWARDED_FOR
+            | \Symfony\Component\HttpFoundation\Request::HEADER_X_FORWARDED_HOST
+            | \Symfony\Component\HttpFoundation\Request::HEADER_X_FORWARDED_PROTO
+        );
     }
 
     // 2. 初始化时区（从配置获取）
