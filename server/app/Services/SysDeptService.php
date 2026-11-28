@@ -221,16 +221,32 @@ class SysDeptService extends BaseService
      */
     protected function buildTree(array $list, int $parentId = 0): array
     {
-        $tree = [];
+        // 先按 parent_id 建索引桶，避免 O(n²) 的每层全量扫描
+        $buckets = [];
         foreach ($list as $item) {
-            if ((int)($item['parent_id'] ?? 0) === $parentId) {
-                $children = $this->buildTree($list, (int)$item['id']);
-                if (!empty($children)) {
-                    $item['children'] = $children;
-                }
-                $item['status_text'] = ($item['status'] ?? 0) === SysDept::STATUS_ENABLED ? '启用' : '禁用';
-                $tree[] = $item;
+            $buckets[(int)($item['parent_id'] ?? 0)][] = $item;
+        }
+
+        return $this->buildTreeFromBuckets($buckets, $parentId);
+    }
+
+    /**
+     * 基于索引桶的树构建（O(n)）
+     *
+     * @param array<int, array<int, array<string, mixed>>> $buckets parent_id => 节点列表
+     * @param int $parentId 起始父ID
+     * @return array<array-key, mixed>
+     */
+    protected function buildTreeFromBuckets(array $buckets, int $parentId): array
+    {
+        $tree = [];
+        foreach ($buckets[$parentId] ?? [] as $item) {
+            $children = $this->buildTreeFromBuckets($buckets, (int)$item['id']);
+            if (!empty($children)) {
+                $item['children'] = $children;
             }
+            $item['status_text'] = ($item['status'] ?? 0) === SysDept::STATUS_ENABLED ? '启用' : '禁用';
+            $tree[] = $item;
         }
         return $tree;
     }
@@ -406,11 +422,17 @@ class SysDeptService extends BaseService
         // 计算 level 字段：祖级列表
         $parentId = (int)($data['parent_id'] ?? 0);
         if ($parentId > 0) {
-            $parentDept = SysDept::find($parentId);
+            // 父部门必须属于当前租户，防止跨租户挂载
+            $tenantId = (int)($this->getCurrentTenantId() ?? 0);
+            $parentQuery = SysDept::query()->where('id', $parentId);
+            if ($tenantId > 0) {
+                $parentQuery->where('tenant_id', $tenantId);
+            }
+            $parentDept = $parentQuery->first();
             if ($parentDept) {
                 $data['level'] = $parentDept->level . $parentId . ',';
             } else {
-                $data['level'] = '0,';
+                throw new \Exception('父部门不存在或不属于当前租户');
             }
         } else {
             $data['level'] = '0,';
@@ -451,15 +473,30 @@ class SysDeptService extends BaseService
                 throw new \Exception('父部门不能是自己');
             }
 
-            // 检查父部门是否存在
-            if (!SysDept::where('id', $data['parent_id'])->exists()) {
-                throw new \Exception('父部门不存在');
+            $parentId = (int)$data['parent_id'];
+
+            // 父部门必须属于当前租户，防止跨租户挂载
+            $tenantId = (int)($this->getCurrentTenantId() ?? 0);
+            $parentQuery = SysDept::query()->where('id', $parentId);
+            if ($tenantId > 0) {
+                $parentQuery->where('tenant_id', $tenantId);
+            }
+            $parentDept = $parentQuery->first();
+            if (!$parentDept) {
+                throw new \Exception('父部门不存在或不属于当前租户');
+            }
+
+            // 防止把后代部门设为父节点造成环：level 存储祖先路径（如 "0,1,2,"）
+            if (str_contains((string)$parentDept->level, ',' . $deptId . ',')) {
+                throw new \Exception('不能把当前部门的后代设为父部门');
             }
         }
 
         // 重新计算 level 字段（如果 parent_id 发生变化）
+        $parentChanged = false;
         if (isset($data['parent_id'])) {
             $parentId = (int)$data['parent_id'];
+            $parentChanged = ($parentId !== (int)$dept->parent_id);
             if ($parentId > 0) {
                 $parentDept = SysDept::find($parentId);
                 if ($parentDept) {
@@ -476,7 +513,36 @@ class SysDeptService extends BaseService
         $data['updated_by'] = $operator;
 
         $dept->fill($data);
-        return $dept->save();
+        $saved = $dept->save();
+
+        // 换父后同步重算全部子孙的 level，保持树路径一致
+        if ($saved && $parentChanged) {
+            $this->recalcDescendantLevels($deptId, (string)$dept->level);
+        }
+
+        return $saved;
+    }
+
+    /**
+     * 递归重算指定部门全部子孙的 level 路径
+     *
+     * @param int $deptId 部门ID
+     * @param string $newLevel 该部门重算后的 level 路径（如 "0,1,2,"）
+     * @param int $depth 递归深度（防脏数据成环导致死循环）
+     * @return void
+     */
+    protected function recalcDescendantLevels(int $deptId, string $newLevel, int $depth = 0): void
+    {
+        if ($depth >= 50) {
+            return;
+        }
+
+        $children = SysDept::query()->where('parent_id', $deptId)->get(['id']);
+        foreach ($children as $child) {
+            $childLevel = $newLevel . $deptId . ',';
+            SysDept::query()->where('id', $child->id)->update(['level' => $childLevel]);
+            $this->recalcDescendantLevels((int)$child->id, $childLevel, $depth + 1);
+        }
     }
 
     /**

@@ -166,7 +166,7 @@ class ToolGenerateColumnDao extends BaseDao
             'column_type'    => $col['column_type']    ?? '',
             'default_value'  => $col['default_value']  ?? null,
             'is_pk'          => $isPk,
-            'is_required'    => $skipFields ? ToolGenerateColumn::FLAG_NO : ToolGenerateColumn::FLAG_NO,
+            'is_required'    => $skipFields ? ToolGenerateColumn::FLAG_NO : ToolGenerateColumn::FLAG_YES,
             'is_insert'      => $skipFields ? ToolGenerateColumn::FLAG_NO : ToolGenerateColumn::FLAG_YES,
             'is_edit'        => $skipFields ? ToolGenerateColumn::FLAG_NO : ToolGenerateColumn::FLAG_YES,
             'is_list'        => $skipFields ? ToolGenerateColumn::FLAG_NO : ToolGenerateColumn::FLAG_YES,

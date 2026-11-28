@@ -340,6 +340,20 @@ class SysDept extends BaseLaORMModel
      */
     public function hasUsers(): bool
     {
-        return SysUser::where('dept_id', $this->id)->exists();
+        // 用户-部门关系已迁移到 SysUserDept 中间表，但旧 users.dept_id 列仍存有历史数据，
+        // 两处都查，避免"有用户的部门被误删"
+        $junctionExists = \App\Models\SysUserDept::query()
+            ->where('dept_id', $this->id)
+            ->where('tenant_id', $this->tenant_id)
+            ->exists();
+
+        if ($junctionExists) {
+            return true;
+        }
+
+        return SysUser::query()
+            ->where('dept_id', $this->id)
+            ->where('tenant_id', $this->tenant_id)
+            ->exists();
     }
 }

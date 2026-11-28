@@ -7,54 +7,39 @@ namespace App\Models;
 use Framework\Basic\BaseLaORMModel;
 
 /**
- * SysAccessLog 访问日志模型（对应 sa_system_access_log 表）
+ * SysAccessLog - 访问日志模型。
  *
- * @property int         $id
- * @property int|null    $user_id
- * @property string|null $user_name
- * @property string      $ip
- * @property string      $method
- * @property string      $path
- * @property string|null $query_string
- * @property int         $status_code
- * @property int         $duration_ms
- * @property string|null $user_agent
- * @property string|null $referer
- * @property string|null $request_body
- * @property \DateTime   $created_at
- * @property mixed $created_by
- * @property mixed $updated_by
- * @property mixed $updated_at
- * @property mixed $deleted_at
- * @property mixed $create_time
- * @property mixed $update_time
- * @property mixed $delete_time
- * @property mixed $tenant_id
+ * @package App\Models
+ *
+ * @property int         $id           主键
+ * @property int         $user_id      用户ID
+ * @property string      $user_name    用户名
+ * @property string      $ip           客户端IP
+ * @property string      $method       请求方法
+ * @property string      $path         请求路径
+ * @property string|null $query_string 查询字符串
+ * @property int         $status_code  状态码
+ * @property int         $duration_ms  耗时(毫秒)
+ * @property string|null $user_agent   客户端标识
+ * @property string|null $referer      来源
+ * @property string|null $request_body 请求体
+ * @property string      $created_at   创建时间
+ * @property int         $tenant_id    所属租户ID
  */
 class SysAccessLog extends BaseLaORMModel
 {
     /**
-     * @var string
+     * @return mixed
      */
     protected $table = 'sa_system_access_log';
 
     /**
-     * @var string
-     */
-    protected $primaryKey = 'id';
-
-    /**
-     * @var bool
-     */
-    public $incrementing = true;
-
-    /**
-     * @var bool
+     * @return mixed
      */
     public $timestamps = false;
 
     /**
-     * @var array<int, string>
+     * @return mixed
      */
     protected $fillable = [
         'user_id',
@@ -69,26 +54,6 @@ class SysAccessLog extends BaseLaORMModel
         'referer',
         'request_body',
         'created_at',
+        'tenant_id',
     ];
-
-    /**
-     * @var array<string, string>
-     */
-    protected $casts = [
-        'id' => 'integer',
-        'user_id' => 'integer',
-        'status_code' => 'integer',
-        'duration_ms' => 'integer',
-        'created_at' => 'datetime',
-    ];
-
-    /**
-     * @param array<array-key, mixed> $data
-     */
-    public static function record(array $data): static
-    {
-        return self::create(array_merge([
-            'created_at' => date('Y-m-d H:i:s'),
-        ], $data));
-    }
 }

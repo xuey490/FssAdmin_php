@@ -14,9 +14,7 @@ declare(strict_types=1);
 namespace App\Models;
 
 use Framework\Basic\BaseLaORMModel;
-use Framework\Basic\Scopes\LaTenantScope;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
-use Illuminate\Database\Eloquent\Relations\Relation;
 
 /**
  * SysUserTenant 用户-租户关联模型
@@ -157,8 +155,11 @@ class SysUserTenant extends BaseLaORMModel
      */
     public static function getDefaultTenantId(int $userId): ?int
     {
-        $record = self::where('user_id', $userId)
-            //->where('is_default', true)
+        // withoutTenancy()：默认租户是跨租户语义，不能被当前租户作用域过滤；
+        // is_default 过滤曾被注释导致"默认租户"退化为"第一条记录"
+        $record = self::withoutTenancy()
+            ->where('user_id', $userId)
+            ->where('is_default', 1)
             ->first();
 
         return $record ? $record->tenant_id : null;
@@ -202,8 +203,8 @@ class SysUserTenant extends BaseLaORMModel
         /** @var \Illuminate\Database\Eloquent\Collection<int, static> $records */
         $records = self::withoutTenancy()
             ->where('user_id', $userId)
-            ->with(['tenant' => function (Relation $relation) {
-                $relation->getQuery()->withoutGlobalScope(LaTenantScope::class);
+            ->with(['tenant' => function ($query) {
+                $query->withoutTenancy();
             }])
             ->get();
 

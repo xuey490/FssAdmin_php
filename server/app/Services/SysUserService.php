@@ -61,76 +61,12 @@ class SysUserService extends BaseService
 
     // ==================== 用户认证 ====================
 
-    /**
-     * 用户登录
-     *
-     * @param string $username 用户名
-     * @param string $password 密码
-     * @param string $ip       登录 IP
-     * @return array<array-key, mixed>|null 成功返回用户信息和 token，失败返回 null
-     */
-    public function login(string $username, string $password, string $ip = '', int $tenantId = 0): ?array
-    {
-        // 查找用户
-        $user = $this->userDao->findByUsername($username);
-
-        if (!$user) {
-            return null;
-        }
-
-        // 检查用户状态
-        if ($user->status === SysUser::STATUS_DISABLED) {
-            return null;
-        }
-
-        // 验证密码
-        if (!password_verify($password, $user->password)) {
-            return null;
-        }
-
-        // 更新最后登录信息
-        $this->userDao->updateLoginInfo($user->id, $ip);
-
-        // 同步用户角色到 Casbin
-        $this->casbinService->syncUserRolesFromDatabase($user->id);
-
-        // 生成 JWT Token（含 tenant_id）
-        $token = $this->generateJwtToken($user, $tenantId);
-
-        // 获取用户菜单
-        $menus = $user->getMenuTree();
-        $permissions = $user->getPermissions();
-
-        return [
-            'user' => $this->formatUser($user),
-            'token' => $token,
-            'menus' => $menus,
-            'permissions' => $permissions,
-        ];
-    }
-
-    /**
-     * 生成 JWT Token
-     *
-     * @param SysUser $user 用户
-     * @return string
-     */
-    protected function generateJwtToken(SysUser $user, int $tenantId = 0): string
-    {
-        $jwt = app('jwt');
-        $roles = $user->getRoleCodes();
-        $primaryRole = $roles[0] ?? 'user';
-
-        $tokenData = $jwt->issue([
-            'uid' => $user->id,
-            'username' => $user->username,
-            'role' => $primaryRole,
-            'roles' => $roles,
-            'tenant_id' => $tenantId,
-        ]);
-
-        return $tokenData['token'];
-    }
+    // 注意：原 login() 方法已删除。
+    // 该方法未校验目标租户成员资格即按外部传入的 $tenantId 签发 JWT，
+    // 属于遗留的公共入口隐患（全项目无调用方，实际登录走 AuthController::login，
+    // 其内部使用 SysUserTenant::isUserInTenant 做成员校验）。
+    // 如需服务层登录入口，必须复用 AuthController 的完整校验链路，
+    // 不要在此重新实现。
 
     // ==================== 用户管理 ====================
 
@@ -226,18 +162,46 @@ class SysUserService extends BaseService
             ->toArray();
 
         // 格式化数据并加载租户特定的部门信息
+        // 批量预取部门映射，替代逐行 2 次查询（N+1）
+        $deptMap = [];      // userId => deptId
+        $deptsById = [];    // deptId => dept row
+        if ($tenantId && $list !== []) {
+            $listUserIds = array_column($list, 'id');
+
+            $userDeptRows = \App\Models\SysUserDept::query()
+                ->whereIn('user_id', $listUserIds)
+                ->where('tenant_id', $tenantId)
+                ->get(['user_id', 'dept_id']);
+            foreach ($userDeptRows as $row) {
+                $deptMap[$row->user_id] = (int) $row->dept_id;
+            }
+
+            $deptIds = array_values(array_unique(array_filter($deptMap)));
+            if ($deptIds !== []) {
+                $deptList = \App\Models\SysDept::query()
+                    ->whereIn('id', $deptIds)
+                    ->select(['id', 'name', 'code', 'parent_id', 'status'])
+                    ->orderBy('id')
+                    ->get()
+                    ->toArray();
+                foreach ($deptList as $dept) {
+                    $deptId = (int)($dept['id'] ?? 0);
+                    if ($deptId > 0) {
+                        $deptsById[$deptId] = $dept;
+                    }
+                }
+            }
+        }
+
         foreach ($list as &$item) {
             $item = $this->formatUser($item);
-            
-            // 为每个用户加载租户特定的部门信息
+
+            // 回填租户特定的部门信息
             if ($tenantId) {
-                $tenantDeptId = \App\Models\SysUserDept::getDeptIdByUserAndTenant($item['id'], $tenantId);
+                $tenantDeptId = $deptMap[$item['id']] ?? null;
                 if ($tenantDeptId !== null) {
                     $item['dept_id'] = $tenantDeptId;
-                    $dept = \App\Models\SysDept::find($tenantDeptId);
-                    if ($dept) {
-                        $item['dept'] = $dept->toArray();
-                    }
+                    $item['dept'] = $deptsById[$tenantDeptId] ?? null;
                 } else {
                     // 用户在当前租户没有部门关联，设置为null
                     $item['dept_id'] = null;
@@ -322,11 +286,15 @@ class SysUserService extends BaseService
      * 获取用户详情
      *
      * @param int $userId 用户 ID
+     * @param int $operator 操作人ID（0 表示未知，跳过跨租户防护）
      * @return array<array-key, mixed>|null
      */
-    public function getDetail(int $userId): ?array
+    public function getDetail(int $userId, int $operator = 0): ?array
 
     {
+        // 跨租户读防护：普通管理员只能查看本租户用户详情（超管放行）
+        $this->assertTargetUserOperable($userId, $operator);
+
         $user = SysUser::find($userId);
 
         if (!$user) {
@@ -411,7 +379,9 @@ class SysUserService extends BaseService
 
             // 密码会自动通过模型 mutator 加密
             if (!isset($data['password'])) {
-                $data['password'] = '123456'; // 默认密码
+                // 弱默认密码 '123456' 已移除：改为随机临时密码
+                //（正常路径控制器要求必填，此分支仅作内部兜底）
+                $data['password'] = bin2hex(random_bytes(6));
             }
 
             // 创建用户
@@ -476,6 +446,8 @@ class SysUserService extends BaseService
         if ($userId === self::SYSTEM_PROTECTED_USER_ID) {
             throw new \Exception('系统内置用户不允许编辑');
         }
+        // 跨租户防护：普通管理员只能操作本租户用户（超管放行）
+        $this->assertTargetUserOperable($userId, $operator);
         return $this->transaction(function () use ($userId, $data, $operator) {
 
             //app('cache')->set('update_user_' . $operator, $data);
@@ -512,22 +484,28 @@ class SysUserService extends BaseService
             // 更新用户
             $user->fill($data);
             $user->save();
-            $tenantId = TenantContext::getTenantId() ?? 0;
+
+            $tenantId = TenantContext::getTenantId();
+            if ($tenantId === null || (int) $tenantId <= 0) {
+                // 超管等无租户上下文场景：回退目标用户的默认租户，
+                // 禁止以 tenant_id=0 落库（会写坏用户在各租户下的角色/岗位/菜单关联）
+                $tenantId = (int) (SysUserTenant::getDefaultTenantId($userId) ?? 0);
+            }
 
             // 更新角色
-            if (isset($data['role_ids'])) {
+            if (isset($data['role_ids']) && $tenantId > 0) {
                 SysUserRole::syncUserRolesByTenant($userId, $tenantId, $data['role_ids'], $operator);
                 // 同步 Casbin
                 $this->casbinService->syncUserRolesFromDatabase($userId);
             }
 
             // 更新岗位
-            if (isset($data['post_ids'])) {
+            if (isset($data['post_ids']) && $tenantId > 0) {
                 SysUserPost::saveUserPosts($userId, $data['post_ids'], $tenantId);
             }
 
             // 更新个人菜单
-            if (isset($data['menu_ids'])) {
+            if (isset($data['menu_ids']) && $tenantId > 0) {
                 SysUserMenu::syncUserMenus($userId, $data['menu_ids'], $tenantId, $operator);
             }
 
@@ -551,38 +529,68 @@ class SysUserService extends BaseService
      * @param int $userId 用户 ID
      * @return bool
      */
-    public function delete(int $userId): bool
+    /**
+     * 跨租户操作防护：校验操作者可管理目标用户
+     *
+     * 普通管理员（含租户 admin）只能操作当前租户内的用户；
+     * 超级管理员（is_super=1）放行。防止 A 租户 admin 凭角色门禁
+     * 重置/删除/禁用 B 租户任意用户。
+     *
+     * @throws \Exception 当目标用户不属于操作者当前租户且操作者非超管时
+     */
+    private function assertTargetUserOperable(int $targetUserId, int $operator): void
+    {
+        if ($operator > 0) {
+            /** @var SysUser|null $operatorUser */
+            $operatorUser = SysUser::withoutTenancy()->find($operator);
+            if ($operatorUser instanceof SysUser && $operatorUser->isSuperAdmin()) {
+                return;
+            }
+        }
+
+        $tenantId = TenantContext::getTenantId();
+        if ($tenantId && !SysUserTenant::isUserInTenant($targetUserId, (int) $tenantId)) {
+            throw new \Exception('无权操作其他租户的用户');
+        }
+    }
+
+    public function delete(int $userId, int $operator = 0): bool
     {
         if ($userId === self::SYSTEM_PROTECTED_USER_ID) {
             throw new \Exception('系统内置用户不允许删除');
         }
+        // 跨租户防护：普通管理员只能删除本租户用户（超管放行）
+        $this->assertTargetUserOperable($userId, $operator);
         $user = SysUser::find($userId);
         if (!$user) {
             return false;
         }
 
-        // 软删除用户
-        $user->delete();
+        // 7 处多表写 + Casbin 清理必须原子完成，中途失败回滚避免半删状态
+        return $this->transaction(function () use ($user, $userId): bool {
+            // 软删除用户
+            $user->delete();
 
-        // 删除用户角色关联
-        SysUserRole::deleteByUserId($userId);
+            // 删除用户角色关联
+            SysUserRole::deleteByUserId($userId);
 
-        // 删除用户岗位关联
-        \App\Models\SysUserPost::where('user_id', $userId)->delete();
+            // 删除用户岗位关联
+            \App\Models\SysUserPost::where('user_id', $userId)->delete();
 
-        // 删除用户菜单关联（所有租户）
-        SysUserMenu::deleteByUserId($userId);
+            // 删除用户菜单关联（所有租户）
+            SysUserMenu::deleteByUserId($userId);
 
-        // 删除用户租户关联
-        \App\Models\SysUserTenant::where('user_id', $userId)->delete();
+            // 删除用户租户关联
+            \App\Models\SysUserTenant::where('user_id', $userId)->delete();
 
-        // 删除用户部门关联
-        \App\Models\SysUserDept::where('user_id', $userId)->delete();
+            // 删除用户部门关联
+            \App\Models\SysUserDept::where('user_id', $userId)->delete();
 
-        // 清除 Casbin 角色
-        $this->casbinService->deleteRolesForUser($userId);
+            // 清除 Casbin 角色
+            $this->casbinService->deleteRolesForUser($userId);
 
-        return true;
+            return true;
+        });
     }
 
     /**
@@ -592,11 +600,13 @@ class SysUserService extends BaseService
      * @param int $status 状态
      * @return bool
      */
-    public function updateStatus(int $userId, int $status): bool
+    public function updateStatus(int $userId, int $status, int $operator = 0): bool
     {
         if ($userId === self::SYSTEM_PROTECTED_USER_ID) {
             throw new \Exception('系统内置用户状态不允许修改');
         }
+        // 跨租户防护：普通管理员只能操作本租户用户（超管放行）
+        $this->assertTargetUserOperable($userId, $operator);
         return $this->userDao->updateStatus($userId, $status);
     }
 
@@ -607,8 +617,15 @@ class SysUserService extends BaseService
      * @param string $password 新密码
      * @return bool
      */
-    public function resetPassword(int $userId, string $password = '123456'): bool
+    public function resetPassword(int $userId, string $password = '123456', int $operator = 0): bool
     {
+        if ($userId === self::SYSTEM_PROTECTED_USER_ID) {
+            throw new \Exception('系统内置用户不允许重置密码');
+        }
+
+        // 跨租户防护：普通管理员只能重置本租户用户密码（超管放行），防跨租户账号接管
+        $this->assertTargetUserOperable($userId, $operator);
+
         $user = SysUser::find($userId);
         if (!$user) {
             return false;
@@ -693,6 +710,9 @@ class SysUserService extends BaseService
             throw new \Exception('用户不存在');
         }
 
+        // 跨租户防护：普通管理员只能给本租户用户分配菜单（超管放行）
+        $this->assertTargetUserOperable($userId, $operator);
+
         // 补全所有父级菜单ID，确保父子联动完整性
         $menuIds = SysMenu::expandWithParentIds($menuIds);
 
@@ -727,8 +747,11 @@ class SysUserService extends BaseService
      */
     /**
      */
-    public function setHomePage(int $userId, string $dashboard): bool
+    public function setHomePage(int $userId, string $dashboard, int $operator = 0): bool
     {
+        // 跨租户防护：与其他写操作口径一致，防任意改他人工作台
+        $this->assertTargetUserOperable($userId, $operator);
+
         $user = SysUser::find($userId);
         if (!$user) {
             throw new \Exception('用户不存在');

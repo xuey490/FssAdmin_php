@@ -112,11 +112,25 @@ class SysConfigGroupService extends BaseService
             return false;
         }
 
-        // 删除配置组下的所有配置项
-        SysConfig::where('group_id', $id)->delete();
+        // 删除前收集组内全部配置键：删除后必须同步失效缓存，
+        // 否则 config:{key} 在 TTL 内仍返回已删除的旧值
+        $configKeys = SysConfig::query()->where('group_id', $id)->pluck('key')->all();
 
-        // 删除配置组
-        return $group->delete();
+        // 组内配置与配置组在同一事务内删除，防止半删状态
+        $this->transaction(function () use ($group, $id) {
+            // 删除配置组下的所有配置项
+            SysConfig::where('group_id', $id)->delete();
+
+            // 删除配置组
+            $group->delete();
+        });
+
+        // 事务提交后逐键清除缓存
+        foreach ($configKeys as $configKey) {
+            app('cache')->delete("config:{$configKey}");
+        }
+
+        return true;
     }
 
     /**

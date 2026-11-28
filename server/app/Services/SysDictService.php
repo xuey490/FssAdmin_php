@@ -152,10 +152,14 @@ class SysDictService extends BaseService
             }
         }
 
+        // 记录旧编码：编码变更时旧缓存键也要失效
+        $oldCode = $dictType->code;
+
         $data['updated_by'] = $operator;
         $dictType->fill($data);
         $result = $dictType->save();
 
+        $this->clearDictCache($oldCode);
         $this->clearDictCache($dictType->code);
 
         return $result;
@@ -174,13 +178,16 @@ class SysDictService extends BaseService
             return false;
         }
 
-        // 删除字典数据
-        SysDictData::where('type_id', $id)->delete();
-
         $code = $dictType->code;
 
-        // 删除字典类型
-        $dictType->delete();
+        // 字典数据与类型在同一事务内删除，防止第二步失败后数据被孤立
+        $this->transaction(function () use ($dictType, $id) {
+            // 删除字典数据
+            SysDictData::where('type_id', $id)->delete();
+
+            // 删除字典类型
+            $dictType->delete();
+        });
 
         $this->clearDictCache($code);
 
@@ -335,13 +342,21 @@ class SysDictService extends BaseService
      */
     public function batchDeleteData(array $ids): int
     {
-        $count = 0;
-        foreach ($ids as $id) {
-            if ($this->deleteData($id)) {
-                $count++;
-            }
+        // 批量查询 → 批量删除 → 批量清缓存，替代逐条 deleteData 的 N+1
+        $dictDataList = SysDictData::whereIn('id', $ids)->get();
+        if ($dictDataList->isEmpty()) {
+            return 0;
         }
-        return $count;
+
+        $typeIds = $dictDataList->pluck('type_id')->unique()->all();
+        $count = SysDictData::whereIn('id', $dictDataList->pluck('id')->all())->delete();
+
+        $dictTypes = SysDictType::whereIn('id', $typeIds)->get();
+        foreach ($dictTypes as $dictType) {
+            $this->clearDictCache($dictType->code);
+        }
+
+        return (int) $count;
     }
 
     /**
@@ -461,14 +476,27 @@ class SysDictService extends BaseService
             ->get()
             ->toArray();
 
+        if ($dictTypes === []) {
+            return [];
+        }
+
+        // 一次性取全部启用的字典数据按 type_id 分组，替代逐类型查询（消除 N+1）
+        $typeIds = array_column($dictTypes, 'id');
+        $allData = SysDictData::query()
+            ->whereIn('type_id', $typeIds)
+            ->where('status', 1)
+            ->orderBy('sort')
+            ->get()
+            ->toArray();
+
+        $dataByType = [];
+        foreach ($allData as $item) {
+            $dataByType[$item['type_id']][] = $item;
+        }
+
         $result = [];
         foreach ($dictTypes as $dictType) {
-            $dictDataList = SysDictData::query()
-                ->where('type_id', $dictType['id'])
-                ->where('status', 1)
-                ->orderBy('sort')
-                ->get()
-                ->toArray();
+            $dictDataList = $dataByType[$dictType['id']] ?? [];
 
             // 格式化为前端期望的 DictItem[] 结构：{ id, label, value, color }
             $items = [];

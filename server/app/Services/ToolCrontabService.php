@@ -186,15 +186,23 @@ class ToolCrontabService extends BaseService
         curl_setopt_array($ch, [
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_TIMEOUT        => 30,
-            CURLOPT_SSL_VERIFYPEER => false,
+            // 启用证书校验：关闭后任务目标可被中间人攻击篡改
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
         ]);
         $response = curl_exec($ch);
         $errno    = curl_errno($ch);
         $error    = curl_error($ch);
-        curl_close($ch);
+        $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        unset($ch);
 
         if ($errno) {
             throw new \RuntimeException("GET 请求失败: {$error}");
+        }
+
+        // HTTP 非 2xx 视为失败（与 POST 口径一致）
+        if ($httpCode < 200 || $httpCode >= 300) {
+            throw new \RuntimeException("GET 请求返回异常状态码: {$httpCode}");
         }
     }
 
@@ -218,15 +226,24 @@ class ToolCrontabService extends BaseService
             CURLOPT_POSTFIELDS     => json_encode($params),
             CURLOPT_HTTPHEADER     => ['Content-Type: application/json'],
             CURLOPT_TIMEOUT        => 30,
-            CURLOPT_SSL_VERIFYPEER => false,
+            // 启用证书校验：关闭后任务目标可被中间人攻击篡改
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
         ]);
         $response = curl_exec($ch);
         $errno    = curl_errno($ch);
         $error    = curl_error($ch);
-        curl_close($ch);
+        // 需在 curl_close/unset 前取状态码
+        $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        unset($ch);
 
         if ($errno) {
             throw new \RuntimeException("POST 请求失败: {$error}");
+        }
+
+        // HTTP 非 2xx 视为失败（原实现只看连接错误，500 也算执行成功）
+        if ($httpCode < 200 || $httpCode >= 300) {
+            throw new \RuntimeException("POST 请求返回异常状态码: {$httpCode}");
         }
     }
 
@@ -239,6 +256,11 @@ class ToolCrontabService extends BaseService
     {
         // 将反斜杠路径转为命名空间
         $className = str_replace('/', '\\', $target);
+
+        // 类白名单：仅允许 App\Jobs\ 命名空间下的任务类，防止经计划任务实例化任意类
+        if (!str_starts_with($className, 'App\\Jobs\\')) {
+            throw new \RuntimeException("仅允许执行 App\\Jobs\\ 命名空间下的任务类: {$className}");
+        }
 
         if (!class_exists($className)) {
             throw new \RuntimeException("类不存在: {$className}");

@@ -188,9 +188,17 @@ class SysMenuService extends BaseService
                 throw new \Exception('父菜单不能是自己');
             }
 
-            // 检查父菜单是否存在
-            if (!SysMenu::where('id', $data['parent_id'])->exists()) {
+            $parentMenu = SysMenu::find($data['parent_id']);
+            if (!$parentMenu) {
                 throw new \Exception('父菜单不存在');
+            }
+
+            // 防止把后代菜单设为父节点造成环（成环后 buildTree/filterTree 会无限递归）
+            if ($parentMenu->parent_id > 0) {
+                $ancestorIds = $this->getAncestorIds((int) $parentMenu->parent_id);
+                if (in_array((int) $menuId, $ancestorIds, true)) {
+                    throw new \Exception('不能把当前菜单的后代设为父菜单');
+                }
             }
         }
 
@@ -236,14 +244,28 @@ class SysMenuService extends BaseService
             throw new \Exception('该菜单下存在子菜单，无法删除');
         }
 
-        // 软删除菜单
-        $menu->delete();
+        // 删除前先收集关联角色（SysRoleMenu 是硬删除，删后无法反查）
+        $relatedRoleIds = SysRoleMenu::where('menu_id', $menuId)->pluck('role_id')->unique()->all();
 
-        // 删除角色菜单关联
-        SysRoleMenu::deleteByMenuId((int)$menuId);
+        // 软删 + 关联清理在同一事务内，防止半删状态
+        $this->transaction(function () use ($menu, $menuId) {
+            // 软删除菜单
+            $menu->delete();
 
-        // 删除用户菜单关联
-        SysUserMenu::deleteByMenuId((int)$menuId);
+            // 删除角色菜单关联
+            SysRoleMenu::deleteByMenuId((int)$menuId);
+
+            // 删除用户菜单关联
+            SysUserMenu::deleteByMenuId((int)$menuId);
+        });
+
+        // 事务提交后同步 Casbin：清掉引用该菜单 slug 的 p 策略残留
+        foreach ($relatedRoleIds as $relatedRoleId) {
+            $this->casbinService->syncRoleMenuPermissions((int) $relatedRoleId);
+        }
+
+        // 清理菜单树缓存
+        SysUser::clearAllMenuTreeCache();
 
         return true;
     }
@@ -259,7 +281,21 @@ class SysMenuService extends BaseService
      */
     public function updateStatus(int $menuId, int $status): bool
     {
+        // 状态取值校验：0=禁用 1=启用
+        if (!in_array($status, [0, 1], true)) {
+            throw new \Exception('非法的状态值');
+        }
+
         $result = $this->menuDao->updateStatus($menuId, $status);
+
+        // 状态变更后同步 Casbin：禁用菜单后旧 slug 的 p 策略仍在 enforcer 内存中放行
+        if ($result) {
+            $relatedRoleIds = SysRoleMenu::where('menu_id', $menuId)->pluck('role_id')->unique()->all();
+            foreach ($relatedRoleIds as $relatedRoleId) {
+                $this->casbinService->syncRoleMenuPermissions((int) $relatedRoleId);
+            }
+        }
+
         SysUser::clearAllMenuTreeCache();
 
         return $result;
@@ -467,19 +503,61 @@ class SysMenuService extends BaseService
      */
     protected function buildTree(array $items, int $parentId = 0): array
     {
-        $tree = [];
+        // 先按 parent_id 建索引桶，避免 O(n²) 的每层全量扫描
+        $buckets = [];
         foreach ($items as $item) {
-            if ((int)$item['parent_id'] === $parentId) {
-                $children = $this->buildTree($items, (int)$item['id']);
-                if ($children) {
-                    $item['children'] = $children;
-                }
-                // 添加 value/label 字段适配 el-tree-select
-                $item['value'] = $item['id'];
-                $item['label'] = $item['name'] ?? '';
-                $tree[] = $item;
+            $buckets[(int)$item['parent_id']][] = $item;
+        }
+
+        return $this->buildTreeFromBuckets($buckets, $parentId);
+    }
+
+    /**
+     * 基于索引桶的树构建（O(n)）
+     *
+     * @param array<int, array<int, array<string, mixed>>> $buckets parent_id => 节点列表
+     * @param int $parentId 起始父ID
+     * @return array<array-key, mixed>
+     */
+    protected function buildTreeFromBuckets(array $buckets, int $parentId): array
+    {
+        $tree = [];
+        foreach ($buckets[$parentId] ?? [] as $item) {
+            $children = $this->buildTreeFromBuckets($buckets, (int)$item['id']);
+            if ($children) {
+                $item['children'] = $children;
             }
+            // 添加 value/label 字段适配 el-tree-select
+            $item['value'] = $item['id'];
+            $item['label'] = $item['name'] ?? '';
+            $tree[] = $item;
         }
         return $tree;
+    }
+
+    /**
+     * 获取指定节点的全部祖先ID（含自身）
+     *
+     * 沿 parent_id 向上回溯，带 50 层深度上限防脏数据死循环。
+     *
+     * @param int $menuId 菜单ID
+     * @return array<int, int> 祖先ID列表（含自身，从近到远）
+     */
+    protected function getAncestorIds(int $menuId): array
+    {
+        $ids = [];
+        $currentId = $menuId;
+        $maxDepth = 50;
+
+        while ($currentId > 0 && $maxDepth-- > 0) {
+            $ids[] = $currentId;
+            $parentId = SysMenu::query()->where('id', $currentId)->value('parent_id');
+            if ($parentId === null || (int) $parentId <= 0 || (int) $parentId === $currentId) {
+                break;
+            }
+            $currentId = (int) $parentId;
+        }
+
+        return $ids;
     }
 }

@@ -90,7 +90,8 @@ class SysPostDao extends BaseDao
      */
     public function updateEnabled(int $postId, int $enabled): bool
     {
-        return $this->update($postId, ['enabled' => $enabled]);
+        // 表列名为 status（无 enabled 列），原写法更新了不存在的列
+        return $this->update($postId, ['status' => $enabled]);
     }
 
     /**
