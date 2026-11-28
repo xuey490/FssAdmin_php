@@ -110,7 +110,9 @@ class SysUser extends BaseLaORMModel
         'phone',
         'signed',
         'dashboard',
-        'is_super',
+        // 注意：is_super 刻意不在 fillable 中（特权列）。
+        // 若可被批量赋值，任何透传请求体的调用即可自我提权为超管。
+        // 超管标识变更必须走显式字段赋值并配合角色审计。
         'status',
         'remark',
         'login_time',

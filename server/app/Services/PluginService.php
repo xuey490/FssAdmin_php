@@ -376,6 +376,21 @@ PHP;
             return ['success' => false, 'message' => '插件包解压失败'];
         }
 
+        // Zip Slip 防护：解压前校验全部条目名，
+        // 拒绝绝对路径、盘符、反斜杠与 ".." 目录穿越条目，防止任意文件写入
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $entryName = (string) $zip->getNameIndex($i);
+            if ($entryName === ''
+                || str_starts_with($entryName, '/')
+                || str_contains($entryName, '\\')
+                || str_contains($entryName, '..')
+                || preg_match('#^[A-Za-z]:#', $entryName) === 1
+            ) {
+                $zip->close();
+                return ['success' => false, 'message' => "插件包含非法文件路径，已拒绝安装: {$entryName}"];
+            }
+        }
+
         $extractDir = BASE_PATH . '/storage/tmp/plugins/extract_' . uniqid();
         if (!mkdir($extractDir, 0755, true) && !is_dir($extractDir)) {
             $zip->close();

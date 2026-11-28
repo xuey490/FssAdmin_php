@@ -133,8 +133,11 @@ class SysUserPost extends BaseLaORMModel
      */
     public static function saveUserPosts(int $userId, array $postIds, int $tenantId, int $operator = 0): void
     {
-        // 先删除原有关联
-        self::where('user_id', $userId)->delete();
+        // 先删除原有关联（必须限定租户：批量 delete 不走租户作用域，
+        // 否则更新 A 租户岗位会清空该用户在所有租户的岗位关联）
+        self::where('user_id', $userId)
+            ->where('tenant_id', $tenantId)
+            ->delete();
 
         // 批量插入新关联
         if (!empty($postIds)) {

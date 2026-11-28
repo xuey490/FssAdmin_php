@@ -146,6 +146,11 @@ class IpLocationService extends BaseService
 
     protected function requestIpApi(string $ip): ?string
     {
+        // IP 必须先经格式校验：请求头可伪造（XFF），未经校验的值拼接进 URL 有注入/SSRF 面
+        if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
+            return null;
+        }
+
         $url = "http://ip-api.com/json/{$ip}?lang=zh-CN";
         [$response, $httpCode, $curlErrNo, $curlErrMsg] = $this->httpGet($url);
 

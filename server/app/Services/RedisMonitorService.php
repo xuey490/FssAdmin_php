@@ -563,13 +563,38 @@ class RedisMonitorService extends BaseService
         }
 
         try {
-            // 临时使用 keys 命令（后续优化为 scan）
-            if (method_exists($this->redis, 'keys')) {
-                $keys = $this->redis->keys($pattern);
-                return is_array($keys) ? $keys : [];
-            }
-            
-            return [];
+            // 使用 SCAN 游标遍历替代 KEYS：KEYS 是 O(N) 阻塞命令，大库下会阻塞 Redis
+            $isNativeRedis = $this->redis instanceof \Redis;
+
+            $allKeys = [];
+            $cursor = 0;
+            do {
+                if ($isNativeRedis) {
+                    // 原生 phpredis 扩展：scan(&$iterator, ?string $pattern, int $count)
+                    $keys = $this->redis->scan($cursor, $pattern, min($count, 500));
+                    if ($keys === false) {
+                        break;
+                    }
+                    $batch = is_array($keys) ? $keys : [];
+                } else {
+                    // Predis：scan(int $cursor, array $options) → [cursor, [keys]]
+                    $result = $this->redis->scan($cursor, ['MATCH' => $pattern, 'COUNT' => min($count, 500)]);
+                    if (!is_array($result)) {
+                        break;
+                    }
+                    $cursor = (int) ($result[0] ?? 0);
+                    $batch = is_array($result[1] ?? null) ? $result[1] : [];
+                }
+
+                foreach ($batch as $key) {
+                    $allKeys[] = (string) $key;
+                    if (count($allKeys) >= $count) {
+                        break 2;
+                    }
+                }
+            } while ($cursor !== 0);
+
+            return $allKeys;
         } catch (\Exception $e) {
             error_log("scanKeys exception: " . $e->getMessage());
             return [];

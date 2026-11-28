@@ -125,6 +125,9 @@ class SysPostService extends BaseService
             throw new \Exception('岗位编码已存在');
         }
 
+        // 防越权 mass assignment：tenant_id 归属由租户上下文决定，审计字段由服务端写入
+        unset($data['tenant_id'], $data['created_by'], $data['updated_by']);
+
         // 设置审计字段
         $data['created_by'] = $operator;
         $data['updated_by'] = $operator;
@@ -153,6 +156,9 @@ class SysPostService extends BaseService
                 throw new \Exception('岗位编码已存在');
             }
         }
+
+        // 防越权 mass assignment：不允许通过请求改写数据归属与审计字段
+        unset($data['tenant_id'], $data['created_by'], $data['updated_by']);
 
         // 设置审计字段
         $data['updated_by'] = $operator;

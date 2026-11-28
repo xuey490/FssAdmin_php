@@ -228,7 +228,9 @@ class SysRoleService extends BaseService
             }
 
             // 检查角色编码是否重复
-            if (isset($data['code']) && $data['code'] !== $role->code) {
+            $oldCode = (string) $role->code;
+            $codeChanged = isset($data['code']) && $data['code'] !== $oldCode;
+            if ($codeChanged) {
                 if ($this->roleDao->isRoleCodeExists($data['code'], $roleId)) {
                     throw new \Exception('角色编码已存在');
                 }
@@ -240,6 +242,16 @@ class SysRoleService extends BaseService
             // 更新角色
             $role->fill($data);
             $role->save();
+
+            // 编码变更：清理旧 code 的 Casbin p 策略，并对该角色全部用户重刷 g 绑定，防止新旧权限叠加
+            if ($codeChanged && $oldCode !== '') {
+                // 传入角色自身租户构造作用域键（避免裸编码跨租户误删）
+                $this->casbinService->deletePermissionsForRole($oldCode, (int) ($role->tenant_id ?? 0));
+                $userIds = SysUserRole::query()->where('role_id', $roleId)->pluck('user_id')->all();
+                foreach ($userIds as $affectedUserId) {
+                    $this->casbinService->syncUserRolesFromDatabase((int) $affectedUserId);
+                }
+            }
 
             // 更新菜单
             if (isset($data['menu_ids'])) {
@@ -287,19 +299,22 @@ class SysRoleService extends BaseService
             throw new \Exception('该角色下存在用户，无法删除');
         }
 
-        // 软删除角色
-        $role->delete();
+        // 角色软删 + 关联清理在同一事务内，防止半删状态
+        $this->transaction(function () use ($role, $roleId) {
+            // 软删除角色
+            $role->delete();
 
-        // 删除角色菜单关联
-        SysRoleMenu::deleteByRoleId($roleId);
+            // 删除角色菜单关联
+            SysRoleMenu::deleteByRoleId($roleId);
 
-        // 删除自定义数据权限部门
-        if ((int)$role->data_scope === SysRole::DATA_SCOPE_CUSTOM) {
-            SysRoleDept::deleteByRoleId($roleId);
-        }
+            // 删除自定义数据权限部门
+            if ((int)$role->data_scope === SysRole::DATA_SCOPE_CUSTOM) {
+                SysRoleDept::deleteByRoleId($roleId);
+            }
+        });
 
-        // 删除 Casbin 权限
-        $this->casbinService->deletePermissionsForRole($role->code);
+        // Casbin 清理放在事务提交后执行（Casbin 走独立连接，不参与事务回滚）
+        $this->casbinService->deletePermissionsForRole((string) $role->code, (int) ($role->tenant_id ?? 0));
 
         return true;
     }
@@ -318,7 +333,29 @@ class SysRoleService extends BaseService
         if ($roleId === self::SYSTEM_PROTECTED_ROLE_ID) {
             throw new \Exception('系统内置角色状态不允许修改');
         }
-        return $this->roleDao->updateStatus($roleId, $status);
+
+        // 状态取值校验：0=禁用 1=启用
+        if (!in_array($status, [0, 1], true)) {
+            throw new \Exception('非法的状态值');
+        }
+
+        $result = $this->roleDao->updateStatus($roleId, $status);
+
+        // 状态变更后同步 Casbin（enforcer 内存中的旧策略会继续放行造成越权）
+        if ($result) {
+            $role = SysRole::find($roleId);
+            if ($role) {
+                if ($status === 0) {
+                    // 禁用：清空该角色的 p 策略（SysRoleMenu 关联保留，重新启用时可重建）
+                    $this->casbinService->deletePermissionsForRole((string) $role->code, (int) ($role->tenant_id ?? 0));
+                } else {
+                    // 启用：按角色-菜单关联重建 p 策略
+                    $this->casbinService->syncRoleMenuPermissions($roleId);
+                }
+            }
+        }
+
+        return $result;
     }
 
     /**

@@ -387,6 +387,7 @@ class ToolGenerateService extends BaseService
         $success = [];
         $failed  = [];
         $baseDir = dirname(__DIR__, 2);  // 项目根目录
+        $realBaseDir = realpath($baseDir);
 
         foreach ($ids as $id) {
             try {
@@ -400,8 +401,24 @@ class ToolGenerateService extends BaseService
                     $relPath  = $basePaths[$name] ?? null;
                     if (!$relPath) continue;
 
-                    $absPath = $baseDir . DIRECTORY_SEPARATOR . ltrim(str_replace('/', DIRECTORY_SEPARATOR, $relPath), DIRECTORY_SEPARATOR);
+                    // 纵深防御：相对路径分段中不允许出现 ..
+                    $segments = explode('/', (string)$relPath);
+                    foreach ($segments as $seg) {
+                        if ($seg === '..') {
+                            throw new \RuntimeException("生成路径越界: {$relPath}");
+                        }
+                    }
+
+                    $absPath = $baseDir . DIRECTORY_SEPARATOR . ltrim(str_replace('/', DIRECTORY_SEPARATOR, (string)$relPath), DIRECTORY_SEPARATOR);
                     $dir     = dirname($absPath);
+
+                    // 目录已存在时用 realpath 确认落在项目根内（防符号链接/穿越残留）
+                    if ($realBaseDir !== false && is_dir($dir)) {
+                        $realDir = realpath($dir);
+                        if ($realDir === false || !str_starts_with($realDir, $realBaseDir . DIRECTORY_SEPARATOR)) {
+                            throw new \RuntimeException("生成路径越界: {$relPath}");
+                        }
+                    }
 
                     if (!is_dir($dir)) {
                         mkdir($dir, 0755, true);
@@ -525,6 +542,13 @@ class ToolGenerateService extends BaseService
         $packageName  = $detail['package_name']  ?? '';
         $businessName = $detail['business_name'] ?? strtolower($className);
         $generatePath = $detail['generate_path'] ?? 'saiadmin-artd';
+
+        // 路径安全：class_name 必须是合法 PHP 标识符，package/business 必须是安全路径分段，
+        // 防止经 updateConfig 写入 ../ 造成任意文件写（RCE）
+        $className    = $this->assertSafeIdentifier((string)$className, 'class_name');
+        $packageName  = $packageName !== '' ? $this->assertSafePathSegment((string)$packageName, 'package_name') : '';
+        $businessName = $this->assertSafePathSegment((string)$businessName, 'business_name');
+        $generatePath = $this->assertSafePathSegment((string)$generatePath, 'generate_path');
 
         $controllerDir = 'app/Controllers' . ($packageName ? "/{$packageName}" : '');
         $serviceDir    = 'app/Services';
@@ -1603,7 +1627,7 @@ VUE;
             // 0/1 bool-like
             return $int ? ToolGenerateColumn::FLAG_YES : ToolGenerateColumn::FLAG_NO;
         }
-        return $reverseDefault ? ToolGenerateColumn::FLAG_NO : ToolGenerateColumn::FLAG_NO;
+        return $reverseDefault ? ToolGenerateColumn::FLAG_YES : ToolGenerateColumn::FLAG_NO;
     }
 
     /**
@@ -1766,5 +1790,50 @@ VUE;
         }
 
         return $sql;
+    }
+
+    /**
+     * 校验 PHP 标识符合法性（类名等）
+     *
+     * @param string $value 原始值
+     * @param string $field 字段名（用于错误提示）
+     * @return string 校验通过的标识符
+     * @throws \RuntimeException 非法时抛出
+     */
+    protected function assertSafeIdentifier(string $value, string $field): string
+    {
+        if (preg_match('/^[A-Za-z0-9_]+$/', $value) !== 1) {
+            throw new \RuntimeException("非法的 {$field}: {$value}");
+        }
+
+        return $value;
+    }
+
+    /**
+     * 校验路径分段合法性（包名/业务名等）
+     *
+     * 仅允许字母、数字、下划线、连字符与斜杠，禁止 ..、绝对路径、盘符与反斜杠，
+     * 防止经文件生成路径穿越到项目根之外。
+     *
+     * @param string $value 原始值
+     * @param string $field 字段名（用于错误提示）
+     * @return string 规范化后的路径分段（去除首尾斜杠）
+     * @throws \RuntimeException 非法时抛出
+     */
+    protected function assertSafePathSegment(string $value, string $field): string
+    {
+        $trimmed = trim($value, '/');
+
+        if ($trimmed === ''
+            || str_contains($trimmed, '..')
+            || str_contains($trimmed, '\\')
+            || str_starts_with($trimmed, '/')
+            || preg_match('#^[A-Za-z]:#', $trimmed) === 1
+            || preg_match('#^[A-Za-z0-9_\-/]+$#', $trimmed) !== 1
+        ) {
+            throw new \RuntimeException("非法的 {$field}: {$value}");
+        }
+
+        return $trimmed;
     }
 }

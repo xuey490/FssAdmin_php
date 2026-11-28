@@ -220,7 +220,7 @@ class SysAttachmentService extends BaseService
             ->toArray();
 
         return [
-            'list'  => $list,
+            'list'  => $this->decorateUrls($list),
             'total' => $total,
             'page'  => $page,
             'size'  => $limit,
@@ -235,7 +235,7 @@ class SysAttachmentService extends BaseService
     public function getDetail(int $id): ?array
     {
         $attachment = SysAttachment::find($id);
-        return $attachment ? $attachment->toArray() : null;
+        return $attachment ? $this->decorateUrl($attachment->toArray()) : null;
     }
 
     /**
@@ -319,15 +319,13 @@ class SysAttachmentService extends BaseService
         // 最大文件大小（单位 MB，默认 10）
         $maxSizeMB = isset($cfg['upload_max_size']) ? (float)$cfg['upload_max_size'] : 10;
 
-        // 本地存储根路径（相对 public/，默认 uploads）
+        // 磁盘相对 public/，默认 uploads（不要把 /api/uploads 写进落盘路径）
         $storageRoot = !empty($cfg['upload_local_path'])
-            ? trim($cfg['upload_local_path'], '/')
+            ? trim((string) $cfg['upload_local_path'], '/')
             : 'uploads';
-
-        // 访问域名（默认读 app.url）
-        $domain = !empty($cfg['upload_local_domain'])
-            ? rtrim($cfg['upload_local_domain'], '/')
-            : rtrim(config('app.url', 'http://localhost:8000'), '/');
+        if ($storageRoot === '') {
+            $storageRoot = 'uploads';
+        }
 
         // ---- 校验后缀 ----
         $suffix = strtolower($file->getClientOriginalExtension());
@@ -352,10 +350,18 @@ class SysAttachmentService extends BaseService
         $sizeInfo   = $this->formatFileSize($sizeByte);
         $hash       = md5_file($file->getPathname());
 
-        // 秒传：相同文件直接返回
+        // 秒传：按当前 APP_URL + public_uri 重算 url，避免吐出历史 8080 /api/uploads
         $existing = $this->attachmentDao->findByHash($hash);
         if ($existing) {
-            return $existing->toArray();
+            $freshUrl = $this->buildPublicUrl(
+                $this->datePathFromAttachment($existing),
+                (string) $existing->object_name
+            );
+            if ($existing->url !== $freshUrl) {
+                $existing->url = $freshUrl;
+                $existing->save();
+            }
+            return $this->decorateUrl($existing->toArray());
         }
 
         // 生成存储路径
@@ -370,7 +376,7 @@ class SysAttachmentService extends BaseService
 
         $file->move($absDir, $objectName);
 
-        $url = $domain . '/' . $storagePath . '/' . $objectName;
+        $url = $this->buildPublicUrl($datePath, $objectName);
 
         $attachment = new SysAttachment();
         $attachment->category_id = $categoryId ?: 1;
@@ -388,7 +394,7 @@ class SysAttachmentService extends BaseService
         $attachment->updated_by = $operator;
         $attachment->save();
 
-        return $attachment->toArray();
+        return $this->decorateUrl($attachment->toArray());
     }
 
     /**
@@ -431,7 +437,13 @@ class SysAttachmentService extends BaseService
             return false;
         }
 
-        // 删除物理文件
+        // 先删记录再删物理文件：若先删文件后记录删除失败，
+        // 记录会指向已缺失的文件（死链）。删记录失败时物理文件仍在，可重试。
+        $deleted = (bool)$attachment->delete();
+        if (!$deleted) {
+            return false;
+        }
+
         if ($attachment->storage_mode === SysAttachment::STORAGE_LOCAL && $attachment->storage_path) {
             $filePath = base_path('public/' . $attachment->storage_path . '/' . $attachment->object_name);
             if (file_exists($filePath)) {
@@ -439,7 +451,7 @@ class SysAttachmentService extends BaseService
             }
         }
 
-        return (bool)$attachment->delete();
+        return true;
     }
 
     /**
@@ -449,12 +461,24 @@ class SysAttachmentService extends BaseService
      */
     public function batchDelete(array $ids): int
     {
-        $count = 0;
-        foreach ($ids as $id) {
-            if ($this->delete($id)) {
-                $count++;
+        // 批量查询 → 批量软删 → 批量清理物理文件，替代逐条 delete 的 N+1
+        $attachments = SysAttachment::whereIn('id', $ids)->get();
+        if ($attachments->isEmpty()) {
+            return 0;
+        }
+
+        $count = (int) SysAttachment::whereIn('id', $attachments->pluck('id')->all())->delete();
+
+        // 事务提交后清理本地物理文件（记录已删，文件失败不阻塞返回）
+        foreach ($attachments as $attachment) {
+            if ($attachment->storage_mode === SysAttachment::STORAGE_LOCAL && $attachment->storage_path) {
+                $filePath = base_path('public/' . $attachment->storage_path . '/' . $attachment->object_name);
+                if (file_exists($filePath)) {
+                    @unlink($filePath);
+                }
             }
         }
+
         return $count;
     }
 
@@ -494,5 +518,101 @@ class SysAttachmentService extends BaseService
             $i++;
         }
         return round($size, 2) . ' ' . $units[$i];
+    }
+
+    private function publicUri(): string
+    {
+        $uri = trim((string) config('upload.public_uri', '/api/uploads'));
+        if ($uri === '') {
+            $uri = '/api/uploads';
+        }
+
+        return '/' . trim($uri, '/');
+    }
+
+    private function publicDomain(): string
+    {
+        $domain = trim((string) config('upload.public_domain', ''));
+        if ($domain === '') {
+            $domain = (string) config('app.url', 'http://localhost:8000');
+        }
+
+        return rtrim($domain, '/');
+    }
+
+    private function buildPublicUrl(string $datePath, string $objectName): string
+    {
+        return $this->publicDomain() . $this->publicUri() . '/' . trim($datePath, '/') . '/' . ltrim($objectName, '/');
+    }
+
+    /**
+     * 从附件记录解析 Y/m/d 目录。
+     */
+    private function datePathFromAttachment(SysAttachment $attachment): string
+    {
+        $storagePath = trim((string) $attachment->storage_path, '/');
+        if (preg_match('#(\d{4}/\d{2}/\d{2})$#', $storagePath, $m) === 1) {
+            return $m[1];
+        }
+        $url = (string) $attachment->url;
+        if (preg_match('#(\d{4}/\d{2}/\d{2})/[^/]+$#', $url, $m) === 1) {
+            return $m[1];
+        }
+
+        return date('Y/m/d');
+    }
+
+    /**
+     * 把历史 /api/uploads/ 与 /uploads/ 统一成当前 upload.public_uri。
+     */
+    private function rewritePublicUrl(string $url): string
+    {
+        if ($url === '') {
+            return $url;
+        }
+
+        $target = $this->publicUri() . '/';
+        $prefixes = ['/api/uploads/', '/uploads/'];
+        usort($prefixes, static fn (string $a, string $b): int => strlen($b) <=> strlen($a));
+
+        foreach ($prefixes as $prefix) {
+            if (! str_contains($url, $prefix)) {
+                continue;
+            }
+            if ($prefix === $target) {
+                return $url;
+            }
+
+            return str_replace($prefix, $target, $url);
+        }
+
+        return $url;
+    }
+
+    /**
+     * @param array<array-key, mixed> $row
+     * @return array<array-key, mixed>
+     */
+    private function decorateUrl(array $row): array
+    {
+        if (isset($row['url']) && is_string($row['url'])) {
+            $row['url'] = $this->rewritePublicUrl($row['url']);
+        }
+
+        return $row;
+    }
+
+    /**
+     * @param list<array<array-key, mixed>> $list
+     * @return list<array<array-key, mixed>>
+     */
+    private function decorateUrls(array $list): array
+    {
+        $out = [];
+        foreach ($list as $row) {
+            $out[] = $this->decorateUrl($row);
+        }
+
+        return $out;
     }
 }

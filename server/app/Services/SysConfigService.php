@@ -90,6 +90,13 @@ class SysConfigService extends BaseService
      */
     public function save(array $data, int $operator): mixed
     {
+        // 同组 key 唯一性校验（DAO 的 isKeyExistsInGroup 此前未被调用）
+        if (isset($data['key'], $data['group_id'])
+            && $this->dao->isKeyExistsInGroup((string) $data['key'], (int) $data['group_id'])
+        ) {
+            throw new \Exception('该配置键在同一配置组下已存在');
+        }
+
         $data['created_by'] = $operator;
         $data['updated_by'] = $operator;
 
@@ -122,10 +129,14 @@ class SysConfigService extends BaseService
             $data['config_select_data'] = json_encode($data['config_select_data'], JSON_UNESCAPED_UNICODE);
         }
 
+        // 记录旧 key：key 被修改时旧缓存键也要失效
+        $oldKey = $config->key;
+
         $data['updated_by'] = $operator;
         $config->fill($data);
         $result = $config->save();
 
+        $this->clearConfigCache($oldKey);
         $this->clearConfigCache($config->key);
 
         return $result;
@@ -139,16 +150,20 @@ class SysConfigService extends BaseService
      */
     public function delete(array $ids): int
     {
-        $count = 0;
-        foreach ($ids as $id) {
-            $config = SysConfig::find($id);
-            if ($config) {
-                $this->clearConfigCache($config->key);
-                $config->delete();
-                $count++;
-            }
+        // 一次性批量查询后批量删除，避免循环逐条 find 产生 N+1
+        $configs = SysConfig::whereIn('id', $ids)->get();
+        if ($configs->isEmpty()) {
+            return 0;
         }
-        return $count;
+
+        $keys = $configs->pluck('key')->all();
+        $count = SysConfig::whereIn('id', $configs->pluck('id')->all())->delete();
+
+        foreach ($keys as $key) {
+            $this->clearConfigCache($key);
+        }
+
+        return (int) $count;
     }
 
     /**

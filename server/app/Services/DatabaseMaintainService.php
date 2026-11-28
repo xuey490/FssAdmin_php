@@ -6,6 +6,7 @@ namespace App\Services;
 
 use Framework\Basic\BaseDao;
 use Framework\Basic\BaseService;
+use Framework\Tenant\TenantContext;
 
 /**
  * @extends BaseService<BaseDao>
@@ -83,8 +84,12 @@ class DatabaseMaintainService extends BaseService
     {
         if (empty($tableName)) return [];
 
+        // 表名安全校验：格式白名单 + 存在性校验，杜绝 SQL 注入与越权
+        $safeTable = $this->assertValidTableName($tableName);
+        $this->assertTableExists($safeTable);
+
         // 优先用 SHOW FULL COLUMNS，兼容性最好且一定能拿到注释
-        $rows = $this->db()->select("SHOW FULL COLUMNS FROM `{$tableName}`");
+        $rows = $this->db()->select("SHOW FULL COLUMNS FROM `{$safeTable}`");
 
         return array_map(fn($r) => [
             'column_name'    => ((array)$r)['Field'] ?? '',
@@ -105,14 +110,18 @@ class DatabaseMaintainService extends BaseService
     {
         if (empty($tableName)) return ['sql' => ''];
 
-        $rows = $this->db()->select("SHOW CREATE TABLE `{$tableName}`");
+        // 表名安全校验：格式白名单 + 存在性校验
+        $safeTable = $this->assertValidTableName($tableName);
+        $this->assertTableExists($safeTable);
+
+        $rows = $this->db()->select("SHOW CREATE TABLE `{$safeTable}`");
         if (empty($rows)) return ['sql' => ''];
 
         $row = (array)$rows[0];
         // 键名可能是 'Create Table' 或 'Create View'
         $sql = $row['Create Table'] ?? $row['Create View'] ?? '';
 
-        return ['table' => $tableName, 'sql' => $sql];
+        return ['table' => $safeTable, 'sql' => $sql];
     }
 
     /**
@@ -124,15 +133,19 @@ class DatabaseMaintainService extends BaseService
     public function getRecycleData(array $params = []): array
     {
         $table = $params['table'] ?? '';
-        $page  = (int)($params['page'] ?? 1);
-        $limit = (int)($params['limit'] ?? 20);
+        $page  = max(1, (int)($params['page'] ?? 1));
+        $limit = min(200, max(1, (int)($params['limit'] ?? 20)));
 
         if (empty($table)) {
             return ['list' => [], 'total' => 0, 'page' => $page, 'limit' => $limit];
         }
 
+        // 表名安全校验：格式白名单 + 存在性校验
+        $safeTable = $this->assertValidTableName((string)$table);
+        $this->assertTableExists($safeTable);
+
         // 检查是否有 delete_time 字段
-        $cols = $this->db()->select("DESCRIBE `{$table}`");
+        $cols = $this->db()->select("DESCRIBE `{$safeTable}`");
         $hasDeleteTime = false;
         foreach ($cols as $col) {
             if (((array)$col)['Field'] === 'delete_time') {
@@ -145,11 +158,11 @@ class DatabaseMaintainService extends BaseService
             return ['list' => [], 'total' => 0, 'page' => $page, 'limit' => $limit];
         }
 
-        $countRows = $this->db()->select("SELECT COUNT(*) AS cnt FROM `{$table}` WHERE delete_time IS NOT NULL");
+        $countRows = $this->db()->select("SELECT COUNT(*) AS cnt FROM `{$safeTable}` WHERE delete_time IS NOT NULL");
         $total  = (int)(((array)$countRows[0])['cnt'] ?? 0);
         $offset = ($page - 1) * $limit;
         $rows   = $this->db()->select(
-            "SELECT * FROM `{$table}` WHERE delete_time IS NOT NULL ORDER BY delete_time DESC LIMIT {$limit} OFFSET {$offset}"
+            "SELECT * FROM `{$safeTable}` WHERE delete_time IS NOT NULL ORDER BY delete_time DESC LIMIT {$limit} OFFSET {$offset}"
         );
 
         // 每行转为含 id、delete_time、json_data 的结构
@@ -180,8 +193,20 @@ class DatabaseMaintainService extends BaseService
     public function destroyRecycleData(string $table, array $ids): bool
     {
         if (empty($table) || empty($ids)) return false;
-        $placeholders = implode(',', array_fill(0, count($ids), '?'));
-        $this->db()->delete("DELETE FROM `{$table}` WHERE id IN ({$placeholders})", $ids);
+
+        // 表名安全校验：格式白名单 + 存在性校验
+        $safeTable = $this->assertValidTableName($table);
+        $this->assertTableExists($safeTable);
+
+        // ID 强制整数化并限制批量行数，防止误操作
+        $safeIds = array_values(array_unique(array_map('intval', $ids)));
+        $safeIds = array_slice($safeIds, 0, TenantContext::maxAffectRows());
+        if ($safeIds === []) {
+            return false;
+        }
+
+        $placeholders = implode(',', array_fill(0, count($safeIds), '?'));
+        $this->db()->delete("DELETE FROM `{$safeTable}` WHERE id IN ({$placeholders})", $safeIds);
         return true;
     }
 
@@ -195,10 +220,22 @@ class DatabaseMaintainService extends BaseService
     public function recoveryRecycleData(string $table, array $ids): bool
     {
         if (empty($table) || empty($ids)) return false;
-        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+
+        // 表名安全校验：格式白名单 + 存在性校验
+        $safeTable = $this->assertValidTableName($table);
+        $this->assertTableExists($safeTable);
+
+        // ID 强制整数化并限制批量行数
+        $safeIds = array_values(array_unique(array_map('intval', $ids)));
+        $safeIds = array_slice($safeIds, 0, TenantContext::maxAffectRows());
+        if ($safeIds === []) {
+            return false;
+        }
+
+        $placeholders = implode(',', array_fill(0, count($safeIds), '?'));
         $this->db()->update(
-            "UPDATE `{$table}` SET delete_time = NULL WHERE id IN ({$placeholders})",
-            $ids
+            "UPDATE `{$safeTable}` SET delete_time = NULL WHERE id IN ({$placeholders})",
+            $safeIds
         );
         return true;
     }
@@ -211,13 +248,17 @@ class DatabaseMaintainService extends BaseService
      */
     public function optimizeTables(array $tables): array
     {
+        // 一次性取全表名列表，逐个做白名单校验
+        $knownTables = $this->getKnownTableNames();
         $results = [];
         foreach ($tables as $table) {
             try {
-                $this->db()->statement("OPTIMIZE TABLE `{$table}`");
-                $results[$table] = ['success' => true];
+                $safeTable = $this->assertValidTableName((string)$table);
+                $this->assertTableExists($safeTable, $knownTables);
+                $this->db()->statement("OPTIMIZE TABLE `{$safeTable}`");
+                $results[$safeTable] = ['success' => true];
             } catch (\Exception $e) {
-                $results[$table] = ['success' => false, 'message' => $e->getMessage()];
+                $results[(string)$table] = ['success' => false, 'message' => $e->getMessage()];
             }
         }
         return $results;
@@ -231,14 +272,18 @@ class DatabaseMaintainService extends BaseService
      */
     public function cleanTableFragment(array $tables): array
     {
+        // 一次性取全表名列表，逐个做白名单校验
+        $knownTables = $this->getKnownTableNames();
         $results = [];
         foreach ($tables as $table) {
             try {
-                $this->db()->statement("OPTIMIZE TABLE `{$table}`");
-                $this->db()->statement("ANALYZE TABLE `{$table}`");
-                $results[$table] = ['success' => true];
+                $safeTable = $this->assertValidTableName((string)$table);
+                $this->assertTableExists($safeTable, $knownTables);
+                $this->db()->statement("OPTIMIZE TABLE `{$safeTable}`");
+                $this->db()->statement("ANALYZE TABLE `{$safeTable}`");
+                $results[$safeTable] = ['success' => true];
             } catch (\Exception $e) {
-                $results[$table] = ['success' => false, 'message' => $e->getMessage()];
+                $results[(string)$table] = ['success' => false, 'message' => $e->getMessage()];
             }
         }
         return $results;
@@ -251,5 +296,56 @@ class DatabaseMaintainService extends BaseService
         if ($bytes < 1024 * 1024) return round($bytes / 1024, 2) . ' KB';
         if ($bytes < 1024 * 1024 * 1024) return round($bytes / 1024 / 1024, 2) . ' MB';
         return round($bytes / 1024 / 1024 / 1024, 2) . ' GB';
+    }
+
+    /**
+     * 获取当前数据库全部表名（用于表名存在性校验）
+     *
+     * @return array<int, string>
+     */
+    protected function getKnownTableNames(): array
+    {
+        $rows = $this->db()->select('SHOW TABLES');
+        $names = [];
+        foreach ($rows as $row) {
+            $arr = (array) $row;
+            $name = reset($arr);
+            if (is_string($name) && $name !== '') {
+                $names[] = $name;
+            }
+        }
+        return $names;
+    }
+
+    /**
+     * 校验表名格式合法性（仅允许字母/数字/下划线，杜绝注入）
+     *
+     * @param string $table 表名
+     * @return string 校验通过的表名
+     * @throws \RuntimeException 表名非法时抛出
+     */
+    protected function assertValidTableName(string $table): string
+    {
+        if (preg_match('/^[A-Za-z0-9_]+$/', $table) !== 1) {
+            throw new \RuntimeException('非法的表名');
+        }
+
+        return $table;
+    }
+
+    /**
+     * 校验表名存在于当前数据库（防止越权操作任意表）
+     *
+     * @param string $table 表名
+     * @param array<int, string>|null $knownTables 已知表名列表（批量校验时传入避免重复查询）
+     * @return void
+     * @throws \RuntimeException 表不存在时抛出
+     */
+    protected function assertTableExists(string $table, ?array $knownTables = null): void
+    {
+        $known = $knownTables ?? $this->getKnownTableNames();
+        if (!in_array($table, $known, true)) {
+            throw new \RuntimeException("数据表不存在: {$table}");
+        }
     }
 }

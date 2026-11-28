@@ -132,9 +132,11 @@ class SysTenantService extends BaseService
      *
      * @return array<array-key, mixed>|null
      */
-    public function getDetail(int $tenantId): ?array
+    public function getDetail(int $tenantId, int $operator = 0): ?array
     {
-        // 使用 withoutTenancy() 允许超级管理员查看任意租户详情
+        // 使用 withoutTenancy() 允许超级管理员查看任意租户详情；
+        // 非超管需为目标租户成员，防止任意登录用户枚举其他租户资料
+        $this->assertCanManageTenant($tenantId, $operator);
         /** @var SysTenant|null $tenant */
         $tenant = SysTenant::withoutTenancy()->find($tenantId);
         if (!$tenant) {
@@ -185,6 +187,8 @@ class SysTenantService extends BaseService
      */
     public function update(int $tenantId, array $data, int $operator = 0): bool
     {
+        // 防止 A 租户 admin 凭角色门禁改名/改期 B 租户
+        $this->assertCanManageTenant($tenantId, $operator);
         return $this->transaction(function () use ($tenantId, $data, $operator) {
             /** @var SysTenant|null $tenant */
             // 使用 withoutTenancy() 允许超级管理员更新任意租户
@@ -214,8 +218,10 @@ class SysTenantService extends BaseService
     /**
      * 删除租户
      */
-    public function delete(int $tenantId): bool
+    public function delete(int $tenantId, int $operator = 0): bool
     {
+        // 防止 A 租户 admin 删除 B 租户
+        $this->assertCanManageTenant($tenantId, $operator);
         // 使用 withoutTenancy() 允许超级管理员删除任意租户
         $tenant = SysTenant::withoutTenancy()->find($tenantId);
         if (!$tenant) {
@@ -250,8 +256,10 @@ class SysTenantService extends BaseService
      */
     /**
      */
-    public function updateStatus(int $tenantId, int $status): bool
+    public function updateStatus(int $tenantId, int $status, int $operator = 0): bool
     {
+        // 防止 A 租户 admin 禁用/启用 B 租户
+        $this->assertCanManageTenant($tenantId, $operator);
         return $this->tenantDao->updateStatus($tenantId, $status);
     }
 
@@ -261,8 +269,10 @@ class SysTenantService extends BaseService
      * @param array<array-key, mixed> $params
      * @return array<array-key, mixed>
      */
-    public function getTenantUsers(int $tenantId, array $params): array
+    public function getTenantUsers(int $tenantId, array $params, int $operator = 0): array
     {
+        // 非超管仅可查看目标租户成员（防枚举他租户用户列表）
+        $this->assertCanManageTenant($tenantId, $operator);
         $page = max(1, (int)($params['page'] ?? 1));
         $limit = max(1, (int)($params['limit'] ?? 20));
         $username = trim((string)($params['username'] ?? ''));
@@ -329,8 +339,10 @@ class SysTenantService extends BaseService
      * @param array<array-key, mixed> $params
      * @return array<array-key, mixed>
      */
-    public function getAvailableUsers(int $tenantId, array $params): array
+    public function getAvailableUsers(int $tenantId, array $params, int $operator = 0): array
     {
+        // 非超管仅可查看目标租户的可添加用户
+        $this->assertCanManageTenant($tenantId, $operator);
         $page = max(1, (int)($params['page'] ?? 1));
         $limit = max(1, (int)($params['limit'] ?? 20));
         $username = trim((string)($params['username'] ?? ''));
@@ -358,6 +370,12 @@ class SysTenantService extends BaseService
             $query->where('phone', 'like', "%{$phone}%");
         }
 
+        // 信息泄露防护：必须携带至少一个搜索关键字，
+        // 防止租户 admin 空查翻页枚举全系统用户（含手机号/邮箱）
+        if ($username === '' && $realname === '' && $phone === '') {
+            throw new \Exception('请输入用户名/姓名/手机号进行搜索');
+        }
+
         $total = $query->count();
 
         $rows = $query->select('id', 'username', 'realname', 'phone', 'email', 'status')
@@ -376,6 +394,37 @@ class SysTenantService extends BaseService
     }
 
     /**
+     * 校验操作者是否有权管理指定租户（系统超管或该租户成员）。
+     *
+     * 跨租户写操作（addUsers/removeUser/setTenantAdmin/setDefaultTenant）
+     * 均使用 withoutTenancy() 绕过租户隔离，必须在业务层校验操作者归属，
+     * 防止 A 租户的 admin 角色凭角色门禁越权操作 B 租户。
+     *
+     * @throws \Exception 当操作者既不是超管也不属于目标租户时
+     */
+    private function assertCanManageTenant(int $tenantId, int $operator): void
+    {
+        if ($operator <= 0) {
+            throw new \Exception('无权操作该租户');
+        }
+
+        /** @var SysUser|null $operatorUser */
+        $operatorUser = SysUser::withoutTenancy()->find($operator);
+        if ($operatorUser instanceof SysUser && $operatorUser->isSuperAdmin()) {
+            return;
+        }
+
+        $belongsTo = SysUserTenant::withoutTenancy()
+            ->where('user_id', $operator)
+            ->where('tenant_id', $tenantId)
+            ->exists();
+
+        if (!$belongsTo) {
+            throw new \Exception('无权操作该租户');
+        }
+    }
+
+    /**
      * 批量添加用户到租户
      *
      * @param array<array-key, mixed> $userIds
@@ -388,6 +437,9 @@ class SysTenantService extends BaseService
         if (!$tenant) {
             throw new \Exception('租户不存在');
         }
+
+        // 跨租户操作：校验操作者为超管或目标租户成员
+        $this->assertCanManageTenant($tenantId, $operator);
 
         if (empty($userIds)) {
             return 0;
@@ -421,7 +473,7 @@ class SysTenantService extends BaseService
     /**
      * 从租户移除用户
      */
-    public function removeUser(int $tenantId, int $userId): bool
+    public function removeUser(int $tenantId, int $userId, int $operator = 0): bool
     {
         // 使用 withoutTenancy() 允许超级管理员从任意租户移除用户
         $tenant = SysTenant::withoutTenancy()->find($tenantId);
@@ -429,19 +481,30 @@ class SysTenantService extends BaseService
             throw new \Exception('租户不存在');
         }
 
+        // 跨租户操作：校验操作者为超管或目标租户成员
+        $this->assertCanManageTenant($tenantId, $operator);
+
         return SysUserTenant::removeUserFromTenant($userId, $tenantId);
     }
 
     /**
      * 设置租户管理员
      */
-    public function setTenantAdmin(int $tenantId, int $userId, int $isSuper): bool
+    public function setTenantAdmin(int $tenantId, int $userId, int $isSuper, int $operator = 0): bool
     {
+        // is_super 取值校验：0=普通成员 1=租户管理员
+        if (!in_array($isSuper, [0, 1], true)) {
+            throw new \Exception('非法的管理员标识');
+        }
+
         // 使用 withoutTenancy() 允许超级管理员操作任意租户
         $tenant = SysTenant::withoutTenancy()->find($tenantId);
         if (!$tenant) {
             throw new \Exception('租户不存在');
         }
+
+        // 跨租户操作：校验操作者为超管或目标租户成员
+        $this->assertCanManageTenant($tenantId, $operator);
 
         // 使用 withoutTenancy() 移除租户隔离，允许超级管理员操作其他租户的用户
         $userTenant = SysUserTenant::withoutTenancy()
@@ -459,15 +522,16 @@ class SysTenantService extends BaseService
     /**
      * 设为默认租户
      */
-            /**
-             */
-    public function setDefaultTenant(int $tenantId, int $userId, int $isDefault): bool
+    public function setDefaultTenant(int $tenantId, int $userId, int $isDefault, int $operator = 0): bool
     {
         // 使用 withoutTenancy() 允许超级管理员操作任意租户
         $tenant = SysTenant::withoutTenancy()->find($tenantId);
         if (!$tenant) {
             throw new \Exception('租户不存在');
         }
+
+        // 跨租户操作：校验操作者为超管或目标租户成员
+        $this->assertCanManageTenant($tenantId, $operator);
 
         // 使用 withoutTenancy() 移除租户隔离，允许超级管理员操作其他租户的用户
         $userTenant = SysUserTenant::withoutTenancy()
