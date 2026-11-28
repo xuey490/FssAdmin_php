@@ -130,7 +130,8 @@ class Captcha
         $text = $config['useZh'] ? preg_split('/(?<!^)(?!$)/u', $generator['value']) : str_split($generator['value']); // 验证码
 
         foreach ($text as $index => $char) {
-            $x     = $config['fontSize'] * ($index + 1) * mt_rand((int) 1.2, (int) 1.6) * ($config['math'] ? 1 : 1.5);
+            // 原写法 mt_rand((int)1.2, (int)1.6) 恒为 mt_rand(1,1)，随机量完全失效
+            $x     = $config['fontSize'] * ($index + 1) * mt_rand(12, 16) / 10 * ($config['math'] ? 1 : 1.5);
             $y     = $config['fontSize'] + mt_rand(10, 20);
             $angle = $config['math'] ? 0 : mt_rand(-40, 40);
             imagettftext($im, $config['fontSize'], $angle, (int) $x, (int) $y, $color, $fontttf, $char);

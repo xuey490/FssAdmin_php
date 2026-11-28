@@ -102,4 +102,21 @@ class SysLoginLogDao extends BaseDao
             'status' => SysLoginLog::STATUS_FAIL,
         ]);
     }
+
+    /**
+     * 统计指定账号今日登录失败次数（暴力破解防护）
+     *
+     * @param string $username 用户名
+     * @return int 失败次数
+     */
+    public function countTodayFailedByUsername(string $username): int
+    {
+        $today = date('Y-m-d');
+        return $this->count([
+            'username' => $username,
+            ['login_time', '>=', $today . ' 00:00:00'],
+            ['login_time', '<=', $today . ' 23:59:59'],
+            'status' => SysLoginLog::STATUS_FAIL,
+        ]);
+    }
 }

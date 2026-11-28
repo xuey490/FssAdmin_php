@@ -190,34 +190,9 @@ class LoginLogMiddleware
 
     protected function resolveClientIp(Request $request): string
     {
-        $candidateIps = [];
+        // 统一走 ClientIpResolver：仅配置可信代理后才信任转发头
+        $ip = \Framework\Utils\ClientIpResolver::resolve($request);
 
-        $cfIp = trim((string) $request->headers->get('CF-Connecting-IP', ''));
-        if ($cfIp !== '') {
-            $candidateIps[] = $cfIp;
-        }
-
-        $xForwardedFor = trim((string) $request->headers->get('X-Forwarded-For', ''));
-        if ($xForwardedFor !== '') {
-            $candidateIps[] = trim(explode(',', $xForwardedFor)[0]);
-        }
-
-        $xRealIp = trim((string) $request->headers->get('X-Real-IP', ''));
-        if ($xRealIp !== '') {
-            $candidateIps[] = $xRealIp;
-        }
-
-        $clientIp = trim((string) $request->getClientIp());
-        if ($clientIp !== '') {
-            $candidateIps[] = $clientIp;
-        }
-
-        foreach ($candidateIps as $ip) {
-            if (filter_var($ip, FILTER_VALIDATE_IP)) {
-                return $ip;
-            }
-        }
-
-        return '0.0.0.0';
+        return $ip !== 'unknown' ? $ip : '0.0.0.0';
     }
 }

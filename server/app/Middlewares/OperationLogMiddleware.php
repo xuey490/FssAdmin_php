@@ -58,7 +58,7 @@ class OperationLogMiddleware
 
         // 只记录写操作
         $method = strtoupper($request->getMethod());
-        if (!in_array($method, ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], true)) {
+        if (!in_array($method, [ 'POST', 'PUT', 'PATCH', 'DELETE'], true)) {
             return $response;
         }
 
@@ -87,7 +87,8 @@ class OperationLogMiddleware
             }
             
             $userAgent = $request->headers->get('User-Agent', '');
-            $ip        = $request->headers->get('CF-Connecting-IP') ?? $request->getClientIp();
+            // 统一走 ClientIpResolver：仅配置可信代理后才信任转发头（原实现盲信 CF-Connecting-IP）
+            $ip        = \Framework\Utils\ClientIpResolver::resolve($request);
 			$location  = $this->ipLocationService->getLocation($ip);
 
             // 获取请求数据（合并 POST body 和 JSON body）
@@ -131,6 +132,16 @@ class OperationLogMiddleware
     }
 
     /**
+     * 脱敏键名：覆盖 snake_case 与 camelCase 两种命名风格
+     */
+    private const MASKED_KEYS = [
+        'password', 'old_password', 'new_password', 'password_confirmation',
+        'oldPassword', 'newPassword', 'confirmPassword',
+        'token', 'access_token', 'refresh_token', 'accessToken', 'refreshToken',
+        'api_key', 'secret', 'id_card', 'captcha_code',
+    ];
+
+    /**
      * 脱敏并按 UTF-8 字符边界截断请求体，避免 substr 切断汉字触发 MySQL 1366。
      *
      * @param array<array-key, mixed> $params
@@ -138,7 +149,8 @@ class OperationLogMiddleware
      */
     protected function encodeRequestData(array $params): string
     {
-        unset($params['password'], $params['old_password'], $params['new_password']);
+        // 递归脱敏（含嵌套数组中的敏感键），再截断
+        $params = $this->maskSensitiveRecursive($params);
         $params = $this->truncateLargeFields($params);
         $json = json_encode($params, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
         if (!is_string($json)) {
@@ -166,6 +178,27 @@ class OperationLogMiddleware
             }
             if (is_string($value) && strlen($value) > 200) {
                 $params[$key] = mb_strcut($value, 0, 200, 'UTF-8') . '...';
+            }
+        }
+
+        return $params;
+    }
+
+    /**
+     * 递归脱敏：命中脱敏键（不区分大小写）的值替换为 ***MASKED***
+     *
+     * @param array<array-key, mixed> $params
+     * @return array<array-key, mixed>
+     */
+    protected function maskSensitiveRecursive(array $params): array
+    {
+        foreach ($params as $key => $value) {
+            if (is_string($key) && in_array(strtolower($key), array_map('strtolower', self::MASKED_KEYS), true)) {
+                $params[$key] = '***MASKED***';
+                continue;
+            }
+            if (is_array($value)) {
+                $params[$key] = $this->maskSensitiveRecursive($value);
             }
         }
 

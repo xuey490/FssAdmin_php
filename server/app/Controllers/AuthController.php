@@ -13,6 +13,8 @@ use App\Services\SysUserService;
 use App\Services\Casbin\CasbinService;
 use App\Services\LoginLogService;
 use App\Services\IpLocationService;
+use Framework\Utils\Captcha;
+use Illuminate\Support\Facades\Log;
 use Framework\Basic\BaseController;
 use Framework\Basic\BaseJsonResponse;
 use Framework\Tenant\TenantContext;
@@ -64,7 +66,7 @@ class AuthController extends BaseController
     }
 
     #[Route(path: '/api/core/login', methods: ['POST'], name: 'auth.login')]
-            /** @var \App\Models\SysTenant|null $tenant */
+    /** @var \App\Models\SysTenant|null $tenant */
     public function login(Request $request): BaseJsonResponse|JsonResponse
     {
         $username = '';
@@ -101,12 +103,52 @@ class AuthController extends BaseController
                 return $this->fail('验证码不能为空');
             }
 
-            // TODO: enable captcha check after cache/session service is ready
-            // $cachedCode = $this->getCaptchaCode($uuid);
-            // if (strtolower($cachedCode) !== strtolower($code)) {
-            //     $this->recordLoginLog($request, $username, false, 'captcha error');
-            //     return $this->fail('captcha error');
-            // }
+            // 暴力破解防护：按 IP / 账号统计今日登录失败次数，超限临时锁定
+            $clientIp    = $request->getClientIp() ?? '0.0.0.0';
+            $ipLimit     = (int) config('security.login_max_ip_attempts', 10);
+            $userLimit   = (int) config('security.login_max_user_attempts', 5);
+
+            try {
+                $ipFails     = $this->loginLogService->countTodayFailedByIp($clientIp);
+                $accountFails = $this->loginLogService->countTodayFailedByUsername((string) $username);
+            } catch (\Throwable $e) {
+                // 计数查询异常不阻断登录（可用性降级），仅记录日志
+                Log::error('登录失败计数查询异常: ' . $e->getMessage());
+                $ipFails     = 0;
+                $accountFails = 0;
+            }
+
+            if ($ipLimit > 0 && $ipFails >= $ipLimit) {
+                $this->recordLoginLog($request, (string) $username, false, '该IP登录失败次数过多，已被临时锁定');
+                return $this->fail('登录失败次数过多，请稍后再试', 429);
+            }
+
+            if ($userLimit > 0 && $accountFails >= $userLimit) {
+                $this->recordLoginLog($request, (string) $username, false, '该账号登录失败次数过多，已被临时锁定');
+                return $this->fail('该账号已临时锁定，请稍后再试', 429);
+            }
+
+            // 验证码校验（一次性），双通道兼容：
+            // 1) Redis 版（framework\Utils\Captcha，验证通过后即删除，防重放）
+            // 2) Session 版（/api/core/captcha 由 SystemController 签发，存 session）
+            $captchaPassed = false;
+            try {
+                $captchaPassed = Captcha::check((string) $code, (string) $uuid);
+            } catch (\Throwable $captchaError) {
+                // Redis 异常时降级走 session 通道
+                $captchaPassed = false;
+            }
+            if (!$captchaPassed) {
+                $captchaPassed = $this->verifySessionCaptcha($request, (string) $code, (string) $uuid);
+            }
+
+            if (!$captchaPassed) {
+                // 验证码失败只计入 IP 维度（username 传空）：
+                // 若计入账号维度，攻击者可用 5 次错误验证码把任意账号锁到次日（账号锁定 DoS）
+                $this->recordLoginLog($request, '', false, '验证码错误或已过期(账号: ' . $username . ')');
+                return $this->fail('验证码错误或已过期', 400);
+            }
+
 
             $user = SysUser::where('username', $username)->first();
             if (!$user || !$user->verifyPassword($password)) {
@@ -131,7 +173,12 @@ class AuthController extends BaseController
                 return $this->fail('租户无效或已过期', 403);
             }
 
-            $ttl = $remember ? 604800 : ($this->jwtConfig['ttl'] ?? 3600);
+            // remember 策略：access TTL 恒用配置值（短寿命），
+            // remember 仅延长 refresh token 有效期（长会话靠 refresh 换发）
+            $accessTtl  = (int) ($this->jwtConfig['ttl'] ?? 3600);
+            $refreshTtl = $remember
+                ? max(604800, (int) ($this->jwtConfig['refresh_ttl'] ?? 86400))
+                : (int) ($this->jwtConfig['refresh_ttl'] ?? 86400);
             $tokenRole = $this->resolveTokenRoleClaim($user, (int) $tenantId);
             $tokens = JwtTenantContext::generateLoginTokens([
                 'uid'       => $user->id,
@@ -140,7 +187,7 @@ class AuthController extends BaseController
                 'tenant_id' => (int)$tenantId,
                 'role'      => $tokenRole,
                 'roles'     => is_array($tokenRole) ? $tokenRole : [$tokenRole],
-            ], $ttl);
+            ], $accessTtl, $refreshTtl);
 
 
             
@@ -180,12 +227,12 @@ class AuthController extends BaseController
                 'permissions'   => $permissions,
             ], '登录成功');
 
-            $this->setAuthCookies($response, $tokens['token'], $tokens['refresh_token'], $request->isSecure());
+            $this->setAuthCookies($response, $tokens['token'], $tokens['refresh_token'], $request->isSecure(), $accessTtl, $refreshTtl);
 
             return $response;
         } catch (\Exception $e) {
             $this->recordLoginLog($request, (string) $username, false, '登录异常：' . $e->getMessage());
-            return $this->fail('error:' . $e->getMessage());
+            return $this->failFromException($e);
         }             
     }
 
@@ -212,17 +259,6 @@ class AuthController extends BaseController
         });
 
         return $this->success(array_values($validTenants));
-    }
-
-    #[Route(path: '/api/core/user-tenants', methods: ['GET'], name: 'auth.userTenants')]
-    public function getUserTenants(Request $request): BaseJsonResponse
-    {
-        $userId = $this->getCurrentUserId($request);
-        if (!$userId) {
-            return $this->fail('未登录', 401);
-        }
-        $tenants = SysUserTenant::getTenantsByUser($userId);
-        return $this->success($tenants);
     }
 
     #[Route(path: '/api/core/switch-tenant', methods: ['POST'], name: 'auth.switchTenant')]
@@ -253,6 +289,11 @@ class AuthController extends BaseController
             $user = SysUser::find($userId);
             if (!$user) {
                 return $this->fail('用户不存在', 404);
+            }
+
+            // 禁用账号不允许切换租户重新签发双 token
+            if ($user->isDisabled()) {
+                return $this->fail('账号已被禁用', 403);
             }
 
             if (!SysUserTenant::isUserInTenant($userId, $newTenantId) && !$user->isSuperAdmin()) {
@@ -299,7 +340,7 @@ class AuthController extends BaseController
 
             return $response;
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }     
     }
 
@@ -320,6 +361,11 @@ class AuthController extends BaseController
             $user = SysUser::find($userId);
             if (!$user) {
                 return $this->fail('用户不存在', 404);
+            }
+
+            // 禁用账号不允许刷新续期（原实现缺失，禁用账号可无限续命）
+            if ($user->isDisabled()) {
+                return $this->fail('账号已被禁用', 403);
             }
 
             $tenantId = SessionTenantContext::getTenantId()
@@ -346,7 +392,7 @@ class AuthController extends BaseController
 
             return $response;
         } catch (\Throwable $e) {
-            return $this->fail('Token 刷新失败: ' . $e->getMessage(), 401);
+            return $this->failFromException($e, 401);
         }
     }
 
@@ -364,6 +410,16 @@ class AuthController extends BaseController
             }
         }
 
+        // 吊销 refresh token：仅吊销 access token 会让被盗的 refresh token
+        // 在登出后仍可无限换新 token
+        if ($refreshToken) {
+            try {
+                app('jwt')->revokeRefreshToken((string) $refreshToken);
+            } catch (\Throwable $e) {
+                // ignore
+            }
+        }
+
         if ($request->hasSession()) {
             SessionTenantContext::clearTenantSession();
         }
@@ -375,6 +431,7 @@ class AuthController extends BaseController
     }
 
     #[Route(path: '/api/core/system/user', methods: ['GET'], name: 'auth.me')]
+    #[Auth(required: true)]
     public function me(Request $request): BaseJsonResponse
     {
         $userId   = $this->getCurrentUserId($request);
@@ -449,6 +506,7 @@ class AuthController extends BaseController
     }
 
     #[Route(path: '/api/core/system/menu', methods: ['GET'], name: 'auth.menus')]
+    #[Auth(required: true)]
     public function menus(Request $request): BaseJsonResponse
     {
         $userId = $this->getCurrentUserId($request);
@@ -462,21 +520,8 @@ class AuthController extends BaseController
         return $this->success($sysUser->getMenuTree());
     }
 
-    #[Route(path: '/api/core/system/permissions', methods: ['GET'], name: 'auth.permissions')]
-    public function permissions(Request $request): BaseJsonResponse
-    {
-        $userId = $this->getCurrentUserId($request);
-        if (!$userId) {
-            return $this->fail('未登录', 401);
-        }
-        $sysUser = SysUser::find($userId);
-        if (!$sysUser) {
-            return $this->fail('用户不存在', 404);
-        }
-        return $this->success($sysUser->getPermissions());
-    }
-
     #[Route(path: '/api/core/user/modifyPassword', methods: ['POST'], name: 'auth.changePassword')]
+    #[Auth(required: true)]
     public function changePassword(Request $request): BaseJsonResponse
     {
         $userId = $this->getCurrentUserId($request);
@@ -484,8 +529,10 @@ class AuthController extends BaseController
             return $this->fail('未登录', 401);
         }
 
-        $oldPassword = $this->input('oldPassword', '' ,true , $request);
-        $newPassword = $this->input('newPassword', '' ,true , $request);
+        // filter 必须为 false：BaseController::input 默认 htmlspecialchars 转义，
+        // 含 & < > " ' 的密码会被改写——旧密码校验必失败、新密码以转义态入库永久锁死账号
+        $oldPassword = $this->input('oldPassword', '', false, $request);
+        $newPassword = $this->input('newPassword', '', false, $request);
 
         if (empty($oldPassword) || empty($newPassword)) {
             return $this->fail('旧密码和新密码不能为空');
@@ -498,11 +545,12 @@ class AuthController extends BaseController
             $this->userService->changePassword($userId, $oldPassword, $newPassword);
             return $this->success([], '密码修改成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
     #[Route(path: '/api/core/user/updateInfo', methods: ['POST'], name: 'auth.updateInfo')]
+    #[Auth(required: true)]
     public function updateInfo(Request $request): BaseJsonResponse
     {
         $userId = $this->getCurrentUserId($request);
@@ -541,11 +589,48 @@ class AuthController extends BaseController
                 'avatar'   => $user->avatar,
             ], '资料修改成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
     // ==================== helpers ====================
+
+    /**
+     * 校验 Session 版验证码（/api/core/captcha 通道，与 SystemController::verifyCaptcha 同语义）
+     *
+     * 验证后立即清除 session 中的验证码（一次性），并校验 uuid 绑定防跨会话重放。
+     *
+     * @param Request $request 当前请求
+     * @param string $code 用户输入的验证码
+     * @param string $uuid 验证码 uuid
+     * @return bool 校验通过返回 true
+     */
+    protected function verifySessionCaptcha(Request $request, string $code, string $uuid): bool
+    {
+        if (!$request->hasSession()) {
+            return false;
+        }
+
+        $session = $request->getSession();
+        $sessionCode = $session->get('captcha_code');
+        $sessionUuid = $session->get('captcha_uuid');
+
+        // 验证后立即清除（一次性）
+        $session->remove('captcha_code');
+        $session->remove('captcha_uuid');
+
+        if ($sessionCode === null || $sessionUuid === null) {
+            return false;
+        }
+
+        // uuid 必须与签发时一致，防止用 A 会话的验证码应答 B 会话的挑战
+        if (!is_string($sessionUuid) || !hash_equals($sessionUuid, $uuid)) {
+            return false;
+        }
+
+        return is_string($sessionCode)
+            && strtolower($code) === strtolower($sessionCode);
+    }
 
     protected function getCurrentUserId(Request $request): ?int
     {
@@ -578,17 +663,21 @@ class AuthController extends BaseController
         BaseJsonResponse $response,
         string $accessToken,
         string $refreshToken,
-        bool $isSecure
+        bool $isSecure,
+        ?int $accessTtlOverride = null,
+        ?int $refreshTtlOverride = null
     ): void {
         // 统一使用 SameSite=lax：跨站 POST/PUT/DELETE 不会自动携带该 Cookie（具备 CSRF 防护），
         // 同时不影响同站导航与正常使用体验。
+        // Cookie TTL 与 token 实际 TTL 对齐（remember 登录经 override 传入实际 refresh TTL）
         $sameSite = 'lax';
-        $response->headers->setCookie(new Cookie('access_token', $accessToken, time() + 3600, '/', null, $isSecure, true, false, $sameSite));
-        $response->headers->setCookie(new Cookie('refresh_token', $refreshToken, time() + 86400 * 7, '/', null, $isSecure, true, false, $sameSite));
+        $accessTtl  = $accessTtlOverride ?? (int) ($this->jwtConfig['ttl'] ?? 3600);
+        $refreshTtl = $refreshTtlOverride ?? (int) ($this->jwtConfig['refresh_ttl'] ?? 86400);
+        $response->headers->setCookie(new Cookie('access_token', $accessToken, time() + $accessTtl, '/', null, $isSecure, true, false, $sameSite));
+        $response->headers->setCookie(new Cookie('refresh_token', $refreshToken, time() + $refreshTtl, '/', null, $isSecure, true, false, $sameSite));
     }
 
-    /**
-     */
+
     protected function clearAuthCookies(BaseJsonResponse $response, bool $isSecure): void
     {
         $sameSite = 'lax';
@@ -674,34 +763,10 @@ class AuthController extends BaseController
      */
     protected function resolveClientIp(Request $request): string
     {
-        $candidateIps = [];
+        // 统一走 ClientIpResolver：仅配置可信代理后才信任转发头，
+        // 杜绝伪造 CF-Connecting-IP/X-Forwarded-For 污染登录日志
+        $ip = \Framework\Utils\ClientIpResolver::resolve($request);
 
-        $cfIp = trim((string) $request->headers->get('CF-Connecting-IP', ''));
-        if ($cfIp !== '') {
-            $candidateIps[] = $cfIp;
-        }
-
-        $xForwardedFor = trim((string) $request->headers->get('X-Forwarded-For', ''));
-        if ($xForwardedFor !== '') {
-            $candidateIps[] = trim(explode(',', $xForwardedFor)[0]);
-        }
-
-        $xRealIp = trim((string) $request->headers->get('X-Real-IP', ''));
-        if ($xRealIp !== '') {
-            $candidateIps[] = $xRealIp;
-        }
-
-        $clientIp = trim((string) $request->getClientIp());
-        if ($clientIp !== '') {
-            $candidateIps[] = $clientIp;
-        }
-
-        foreach ($candidateIps as $ip) {
-            if (filter_var($ip, FILTER_VALIDATE_IP)) {
-                return $ip;
-            }
-        }
-
-        return '0.0.0.0';
+        return $ip !== 'unknown' ? $ip : '0.0.0.0';
     }
 }

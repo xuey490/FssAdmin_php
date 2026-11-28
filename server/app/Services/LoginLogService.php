@@ -96,4 +96,40 @@ class LoginLogService extends BaseService
     {
         return SysLoginLog::record($data);
     }
+
+    /**
+     * 统计指定IP今日登录失败次数（暴力破解防护）
+     *
+     * @param string $ip IP地址
+     * @return int 失败次数
+     */
+    public function countTodayFailedByIp(string $ip): int
+    {
+        $today = date('Y-m-d');
+
+        return SysLoginLog::query()
+            ->where('ip', $ip)
+            ->where('login_time', '>=', $today . ' 00:00:00')
+            ->where('login_time', '<=', $today . ' 23:59:59')
+            ->where('status', SysLoginLog::STATUS_FAIL)
+            ->count();
+    }
+
+    /**
+     * 统计指定账号今日登录失败次数（暴力破解防护）
+     *
+     * @param string $username 用户名
+     * @return int 失败次数
+     */
+    public function countTodayFailedByUsername(string $username): int
+    {
+        $today = date('Y-m-d');
+
+        return SysLoginLog::query()
+            ->where('username', $username)
+            ->where('login_time', '>=', $today . ' 00:00:00')
+            ->where('login_time', '<=', $today . ' 23:59:59')
+            ->where('status', SysLoginLog::STATUS_FAIL)
+            ->count();
+    }
 }

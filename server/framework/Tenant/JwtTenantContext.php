@@ -47,13 +47,8 @@ use Framework\Utils\JwtFactory;
  */
 final class JwtTenantContext
 {
-    /**
-     * 默认 Token 有效期（秒）
-     */
-    /**
-     * 刷新 Token 有效期（秒）
-     */
-    private const REFRESH_TTL = 604800; // 7天
+    // 刷新 Token 有效期不再在此硬编码：未显式传参时由
+    // JwtFactory::issueRefreshToken() 读取 config('jwt.refresh_ttl')
 
     /**
      * 获取 JwtFactory 实例
@@ -95,7 +90,7 @@ final class JwtTenantContext
      */
     public static function generateRefreshToken(int $userId, ?int $ttl = null): string
     {
-        $ttl = $ttl ?? self::REFRESH_TTL;
+        // 未显式指定时传 null，由 JwtFactory 读取 jwt.refresh_ttl 配置
         return self::getJwtFactory()->issueRefreshToken($userId, $ttl);
     }
 
@@ -373,14 +368,14 @@ final class JwtTenantContext
      * @param int|null $ttl Token 有效期
      * @return array<mixed> 包含 token、refresh_token、expires_at 的数组
      */
-    public static function generateLoginTokens(array $userData, ?int $ttl = null): array
+    public static function generateLoginTokens(array $userData, ?int $ttl = null, ?int $refreshTtl = null): array
     {
-        // 生成 access token
+        // 生成 access token（TTL 由调用方/配置决定，remember 不再拉长 access）
         $access = self::generateToken($userData, $ttl);
 
-        // 生成 refresh token
+        // 生成 refresh token（remember 延长的是 refresh 有效期）
         $userId = $userData['uid'] ?? 0;
-        $refreshToken = self::generateRefreshToken($userId);
+        $refreshToken = self::generateRefreshToken($userId, $refreshTtl);
 
         return [
             'token' => $access['token'],
