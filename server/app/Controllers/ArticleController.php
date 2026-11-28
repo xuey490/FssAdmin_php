@@ -89,9 +89,14 @@ class ArticleController extends BaseController
             return $this->fail('文章不存在', 404);
         }
 
-        // 增加浏览次数
-        $articleModel = \App\Models\SysArticle::find($id);
-        $articleModel?->incrementViewCount();
+        // 增加浏览次数（单条增量 SQL 替代 find+increment 的重复查询；失败不影响详情返回）
+        try {
+            \App\Models\SysArticle::query()
+                ->where('id', $id)
+                ->increment('views');
+        } catch (\Throwable $e) {
+            error_log('[ArticleController] 浏览量累加失败: ' . $e->getMessage());
+        }
 
         return $this->success($article);
     }
@@ -117,7 +122,7 @@ class ArticleController extends BaseController
             $article = $this->articleService->create($data, $userId, $deptId, $tenantId);
             return $this->success(['id' => $article->id], '创建成功', 201);
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -141,7 +146,7 @@ class ArticleController extends BaseController
             $this->articleService->update($id, $data, $userId);
             return $this->success([], '更新成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -162,7 +167,7 @@ class ArticleController extends BaseController
             $this->articleService->delete($id);
             return $this->success([], '删除成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 

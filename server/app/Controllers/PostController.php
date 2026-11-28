@@ -127,7 +127,7 @@ class PostController extends BaseController
             $post = $this->postService->create($data, $operator);
             return $this->success(['id' => $post->id], '创建成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -161,7 +161,7 @@ class PostController extends BaseController
             $this->postService->update($id, $data, $operator);
             return $this->success([], '更新成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -181,7 +181,7 @@ class PostController extends BaseController
             $this->postService->delete($id);
             return $this->success([], '删除成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -198,6 +198,11 @@ class PostController extends BaseController
     {
         $id = (int)$request->attributes->get('id');
         $status = (int)$this->input('status', 1);
+
+        // 状态取值校验：0=禁用 1=启用
+        if (!in_array($status, [0, 1], true)) {
+            return $this->fail('非法的状态值');
+        }
 
         $result = $this->postService->updateEnabled($id, $status);
 

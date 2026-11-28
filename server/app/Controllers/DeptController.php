@@ -44,25 +44,6 @@ class DeptController extends BaseController
     }
 
     /**
-     * 获取可访问的部门树（供用户管理左侧树使用）
-     *
-     * 返回带 label 字段的树结构，适配前端 ElTree 组件
-     *
-     * @param Request $request 请求对象
-     * @return BaseJsonResponse
-     */
-    #[Route(path: '/api/system/dept/access-dept', methods: ['GET'], name: 'dept.accessDept')]
-    /*##[Permission(['core:user:index', 'core:dept:index'], mode: 'OR')]*/
-	#[Auth(required: true)]
-	#[Permission('core:dept:index')]
-    public function accessDept(Request $request): BaseJsonResponse
-    {
-        $result = $this->deptService->getAccessDeptTree();
-
-        return $this->success($result);
-    }
-
-    /**
      * 获取所有启用的部门（扁平列表，供下拉选择使用）
      *
      * @param Request $request 请求对象
@@ -78,6 +59,21 @@ class DeptController extends BaseController
     }
 
     /**
+     * 获取可访问的部门树（供用户管理左侧树使用）
+     *
+     * @param Request $request 请求对象
+     * @return BaseJsonResponse
+     */
+    #[Route(path: '/api/system/dept/access-dept', methods: ['GET'], name: 'dept.accessDept')]
+    #[Auth(required: true)]
+    #[Permission('core:dept:index')]
+    public function accessDept(Request $request): BaseJsonResponse
+    {
+        $result = $this->deptService->getAccessDeptTree();
+        return $this->success($result);
+    }
+
+    /**
      * 获取部门列表
      *
      * @param Request $request 请求对象
@@ -85,7 +81,6 @@ class DeptController extends BaseController
      */
     #[Route(path: '/api/system/dept/list', methods: ['GET'], name: 'dept.list')]
 	#[Auth(required: true)]
-	##[Role(['admin'])]
     #[Permission('core:dept:index')]
     public function list(Request $request): BaseJsonResponse
     {
@@ -189,7 +184,7 @@ class DeptController extends BaseController
             $dept = $this->deptService->create($data, $operator);
             return $this->success(['id' => $dept->id], '创建成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -200,9 +195,8 @@ class DeptController extends BaseController
      * @return BaseJsonResponse
      */
     #[Route(path: '/api/system/dept/update/{id}', methods: ['PUT'], name: 'dept.update')]
-    #[Auth(required: true, roles: ['admin'])]
+    #[Auth(required: true, roles: ['admin', 'super_admin'])]
     #[Permission('core:dept:update')]
-    ##[Role(['super_adminxx'])]
     public function update(Request $request): BaseJsonResponse
     {
         $id = (int)$request->attributes->get('id');
@@ -232,8 +226,17 @@ class DeptController extends BaseController
 
 
 
-        // 过滤null值，但保留0值（如status=0）
-        $data = array_filter($data, fn($v) => $v !== null && $v !== '');
+        // 过滤null值，但保留0值（如status=0）与显式空串（phone/email/remark 允许清空）
+        $allowEmpty = ['phone', 'email', 'remark'];
+        $data = array_filter($data, function ($v, $k) use ($allowEmpty) {
+            if ($v === null) {
+                return false;
+            }
+            if ($v === '' && in_array($k, $allowEmpty, true)) {
+                return true;
+            }
+            return $v !== '';
+        }, ARRAY_FILTER_USE_BOTH);
 
         // 获取操作人ID
         $operator = $this->getOperatorId($request);
@@ -242,7 +245,7 @@ class DeptController extends BaseController
             $this->deptService->update($id, $data, $operator);
             return $this->success([], '更新成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -264,7 +267,7 @@ class DeptController extends BaseController
             return $this->success([], '删除成功');
         } catch (\Exception $e) {
             //error_log($e->getMessage());
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 

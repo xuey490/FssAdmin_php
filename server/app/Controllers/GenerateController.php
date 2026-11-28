@@ -82,7 +82,7 @@ class GenerateController extends BaseController
             $result = $this->generateService->getDetail($id);
             return $this->success($result);
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -111,7 +111,7 @@ class GenerateController extends BaseController
             $this->generateService->updateConfig($id, $data, $operatorId);
             return $this->success([], '更新成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -146,7 +146,7 @@ class GenerateController extends BaseController
             $count = $this->generateService->deleteByIds($ids, $operatorId);
             return $this->success(['count' => $count], '删除成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -170,7 +170,7 @@ class GenerateController extends BaseController
             $columns = $this->generateService->getColumns($tableId);
             return $this->success($columns);
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -203,7 +203,7 @@ class GenerateController extends BaseController
                 : '部分装载成功：' . count($result['success']) . ' 成功，' . count($result['failed']) . ' 失败';
             return $this->success($result, $msg);
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -273,7 +273,7 @@ class GenerateController extends BaseController
             $files = $this->generateService->previewCode($id);
             return $this->success($files);
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -320,7 +320,7 @@ class GenerateController extends BaseController
 
             return $response;
         } catch (\Throwable $e) {
-            return $this->fail($e->getMessage() . ' in ' . $e->getFile() . ':' . $e->getLine());
+            return $this->failFromException($e);
         }
     }
 
@@ -359,7 +359,7 @@ class GenerateController extends BaseController
             }
             return $this->success($result, $msg);
         } catch (\Throwable $e) {
-            return $this->fail($e->getMessage() . ' in ' . $e->getFile() . ':' . $e->getLine());
+            return $this->failFromException($e);
         }
     }
 }

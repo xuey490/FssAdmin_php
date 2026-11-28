@@ -181,7 +181,7 @@ class RoleController extends BaseController
             $role = $this->roleService->create($data, $operator);
             return $this->success(['id' => $role->id], '创建成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -226,7 +226,7 @@ class RoleController extends BaseController
             $this->roleService->update($id, $data, $operator);
             return $this->success([], '更新成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -249,7 +249,7 @@ class RoleController extends BaseController
             $this->roleService->delete($id);
             return $this->success([], '删除成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -301,7 +301,7 @@ class RoleController extends BaseController
             $this->roleService->assignMenus($id, $menuIds, $operator);
             return $this->success([], '菜单分配成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -348,7 +348,7 @@ class RoleController extends BaseController
             $this->roleService->assignMenus($id, $menuIds, $operator);
             return $this->success([], '菜单权限保存成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 

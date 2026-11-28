@@ -62,13 +62,16 @@ class CrontabController extends BaseController
             return $this->fail('任务名称和目标不能为空');
         }
 
+        // 字段白名单：整体透传会构成批量赋值面（可写任意表字段）
+        $data = $this->filterCrontabFields($data);
+
         $operator = $this->getOperatorId($request);
 
         try {
             $crontab = $this->crontabService->create($data, $operator);
             return $this->success(['id' => $crontab->id], '创建成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -79,13 +82,15 @@ class CrontabController extends BaseController
     {
         $id = (int)$request->attributes->get('id');
         $data = $this->parseBody($request);
+        // 字段白名单：整体透传会构成批量赋值面
+        $data = $this->filterCrontabFields($data);
         $operator = $this->getOperatorId($request);
 
         try {
             $this->crontabService->update($id, $data, $operator);
             return $this->success([], '更新成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -103,7 +108,7 @@ class CrontabController extends BaseController
             $count = $this->crontabService->delete($ids);
             return $this->success(['count' => $count], '删除成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -118,7 +123,7 @@ class CrontabController extends BaseController
             $result = $this->crontabService->run($id);
             return $this->success($result, '执行完成');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -148,7 +153,7 @@ class CrontabController extends BaseController
             $count = $this->crontabService->deleteLog($ids);
             return $this->success(['count' => $count], '删除成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -193,5 +198,19 @@ class CrontabController extends BaseController
             return [(int)$body['id']];
         }
         return [];
+    }
+
+    /**
+     * 计划任务字段白名单过滤（与 ToolCrontab 表字段对齐）
+     *
+     * @param array<array-key, mixed> $data 原始输入
+     * @return array<array-key, mixed> 仅保留允许的字段
+     */
+    protected function filterCrontabFields(array $data): array
+    {
+        return array_intersect_key($data, array_flip([
+            'name', 'type', 'target', 'parameter', 'task_style',
+            'rule', 'singleton', 'status', 'remark',
+        ]));
     }
 }
