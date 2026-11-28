@@ -114,10 +114,17 @@ class CasbinRbac
         $tenant = (string) $tenantId;
 
         if ($this->groupUseTenant) {
-            return $this->enforcer->addGroupingPolicy($user, $role, $tenant);
+            $result = $this->enforcer->addGroupingPolicy($user, $role, $tenant);
+        } else {
+            $result = $this->enforcer->addGroupingPolicy($user, $role);
         }
 
-        return $this->enforcer->addGroupingPolicy($user, $role);
+        // 角色/策略变更后必须失效权限缓存，否则撤销的权限在缓存 TTL 内仍生效
+        if ($result) {
+            $this->clearAllCache();
+        }
+
+        return $result;
     }
 
     /**
@@ -138,10 +145,17 @@ class CasbinRbac
         $tenant = (string) $tenantId;
 
         if ($this->groupUseTenant) {
-            return $this->enforcer->removeGroupingPolicy($user, $role, $tenant);
+            $result = $this->enforcer->removeGroupingPolicy($user, $role, $tenant);
+        } else {
+            $result = $this->enforcer->removeGroupingPolicy($user, $role);
         }
 
-        return $this->enforcer->removeGroupingPolicy($user, $role);
+        // 角色/策略变更后必须失效权限缓存，否则被撤销的权限在缓存 TTL 内仍生效
+        if ($result) {
+            $this->clearAllCache();
+        }
+
+        return $result;
     }
 
     /**
@@ -164,10 +178,17 @@ class CasbinRbac
         $tenant = (string) $tenantId;
 
         if ($this->policyUseTenant) {
-            return $this->enforcer->addPolicy($role, $obj, $act, $tenant);
+            $result = $this->enforcer->addPolicy($role, $obj, $act, $tenant);
+        } else {
+            $result = $this->enforcer->addPolicy($role, $obj, $act);
         }
 
-        return $this->enforcer->addPolicy($role, $obj, $act);
+        // 角色/策略变更后必须失效权限缓存，保证新策略立即生效
+        if ($result) {
+            $this->clearAllCache();
+        }
+
+        return $result;
     }
 
     /**
