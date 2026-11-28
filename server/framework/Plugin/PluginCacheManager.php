@@ -172,9 +172,11 @@ class PluginCacheManager
      */
     public function clearManifestCache(): bool
     {
-        $manifestCacheFile = self::PLUGIN_CACHE_DIR . '/manifests.php';
-        if (file_exists($manifestCacheFile)) {
-            return unlink($manifestCacheFile);
+        $success = true;
+        foreach ([self::PLUGIN_CACHE_DIR . '/manifests.php', self::PLUGIN_CACHE_DIR . '/manifests.json'] as $manifestCacheFile) {
+            if (file_exists($manifestCacheFile) && !unlink($manifestCacheFile)) {
+                $success = false;
+            }
         }
 
         // 也清除 PSR-16 缓存
@@ -200,16 +202,21 @@ class PluginCacheManager
         $configCacheDir = self::PLUGIN_CACHE_DIR . '/configs';
 
         if ($pluginName !== null) {
-            // 清除指定插件的配置缓存
-            $cacheFile = "{$configCacheDir}/{$pluginName}.php";
-            if (file_exists($cacheFile)) {
-                return unlink($cacheFile);
+            // 清除指定插件的配置缓存（清理名称防目录穿越，兼容新旧缓存格式）
+            $safeName = $this->sanitizePluginName($pluginName);
+            foreach (["{$configCacheDir}/{$safeName}.php", "{$configCacheDir}/{$safeName}.json"] as $cacheFile) {
+                if (file_exists($cacheFile)) {
+                    return unlink($cacheFile);
+                }
             }
         } else {
-            // 清除所有配置缓存
+            // 清除所有配置缓存（兼容旧 .php 与新 .json 两种缓存文件）
             if (is_dir($configCacheDir)) {
-                $files = glob($configCacheDir . '/*.php');
-                foreach ($files ?: [] as $file) {
+                $files = array_merge(
+                    glob($configCacheDir . '/*.php') ?: [],
+                    glob($configCacheDir . '/*.json') ?: []
+                );
+                foreach ($files as $file) {
                     unlink($file);
                 }
             }
@@ -217,6 +224,14 @@ class PluginCacheManager
 
         return true;
     }
+
+    /**
+     * 路由缓存签名密钥
+     *
+     * 使用 JWT 密钥对序列化后的路由缓存进行 HMAC 完整性签名，
+     * 防止缓存文件被篡改后经 unserialize 触发 PHP 对象注入。
+     */
+    private const ROUTE_CACHE_SIGN_KEY_FALLBACK = 'fssphp-route-cache';
 
     /**
      * 获取缓存的路由集合
@@ -230,12 +245,19 @@ class PluginCacheManager
         }
 
         try {
-            $serialized = file_get_contents(self::ROUTE_CACHE_FILE);
-            if ($serialized === false) {
+            $raw = file_get_contents(self::ROUTE_CACHE_FILE);
+            if ($raw === false) {
                 return null;
             }
 
-            $routes = unserialize($serialized);
+            $serialized = $this->verifySignedPayload($raw);
+            if ($serialized === null) {
+                // 签名校验失败（文件被篡改或为旧格式），丢弃并重建缓存
+                $this->clearRouteCache();
+                return null;
+            }
+
+            $routes = unserialize($serialized, ['allowed_classes' => true]);
             return $routes instanceof RouteCollection ? $routes : null;
         } catch (\Throwable $e) {
             return null;
@@ -254,10 +276,65 @@ class PluginCacheManager
 
         try {
             $serialized = serialize($routes);
-            return file_put_contents(self::ROUTE_CACHE_FILE, $serialized) !== false;
+            $signed = $this->signPayload($serialized);
+            return file_put_contents(self::ROUTE_CACHE_FILE, $signed) !== false;
         } catch (\Throwable $e) {
             return false;
         }
+    }
+
+    /**
+     * 对序列化载荷生成 HMAC-SHA256 签名
+     *
+     * @param string $serialized 序列化后的载荷
+     * @return string "签名:载荷" 格式的字符串
+     */
+    private function signPayload(string $serialized): string
+    {
+        return hash_hmac('sha256', $serialized, $this->getSignKey()) . ':' . $serialized;
+    }
+
+    /**
+     * 校验并还原签名载荷
+     *
+     * @param string $raw 文件内容（"签名:载荷" 格式）
+     * @return string|null 校验通过返回原序列化载荷，否则返回 null
+     */
+    private function verifySignedPayload(string $raw): ?string
+    {
+        $separatorPos = strpos($raw, ':');
+        if ($separatorPos === false || $separatorPos !== 64) {
+            return null; // SHA-256 十六进制签名固定 64 字符
+        }
+
+        $signature = substr($raw, 0, 64);
+        $serialized = substr($raw, 65);
+        if ($serialized === '') {
+            return null;
+        }
+
+        $expected = hash_hmac('sha256', $serialized, $this->getSignKey());
+        // 使用 hash_equals 防止时序攻击
+        if (!hash_equals($expected, $signature)) {
+            return null;
+        }
+
+        return $serialized;
+    }
+
+    /**
+     * 获取缓存签名密钥
+     *
+     * @return string
+     */
+    private function getSignKey(): string
+    {
+        $secret = '';
+        if (function_exists('config')) {
+            $secret = (string) (config('jwt.secret') ?? '');
+        }
+
+        return $secret !== '' ? $secret : self::ROUTE_CACHE_SIGN_KEY_FALLBACK;
     }
 
     /**
@@ -279,15 +356,16 @@ class PluginCacheManager
             }
         }
 
-        // 文件缓存
-        $cacheFile = self::PLUGIN_CACHE_DIR . '/manifests.php';
+        // 文件缓存（JSON 格式，避免 unserialize 反序列化风险）
+        $cacheFile = self::PLUGIN_CACHE_DIR . '/manifests.json';
         if (file_exists($cacheFile)) {
             try {
                 $data = file_get_contents($cacheFile);
-                if ($data === false) {
+                if ($data === false || $data === '') {
                     return null;
                 }
-                return unserialize($data) ?: null;
+                $decoded = json_decode($data, true);
+                return is_array($decoded) ? $decoded : null;
             } catch (\Throwable $e) {
                 return null;
             }
@@ -304,7 +382,7 @@ class PluginCacheManager
      */
     public function cacheManifests(array $manifests): bool
     {
-        $serialized = serialize($manifests);
+        $encoded = json_encode($manifests, JSON_UNESCAPED_UNICODE);
 
         // PSR-16 缓存
         if ($this->cache !== null && $this->cacheEnabled) {
@@ -316,10 +394,10 @@ class PluginCacheManager
         }
 
         // 文件缓存
-        $cacheFile = self::PLUGIN_CACHE_DIR . '/manifests.php';
+        $cacheFile = self::PLUGIN_CACHE_DIR . '/manifests.json';
         $this->ensureCacheDirectory(dirname($cacheFile));
 
-        return file_put_contents($cacheFile, $serialized) !== false;
+        return $encoded !== false && file_put_contents($cacheFile, $encoded) !== false;
     }
 
     /**
@@ -382,14 +460,15 @@ class PluginCacheManager
         }
 
         // 文件缓存
-        $cacheFile = self::PLUGIN_CACHE_DIR . "/configs/{$pluginName}.php";
+        $cacheFile = self::PLUGIN_CACHE_DIR . '/configs/' . $this->sanitizePluginName($pluginName) . '.json';
         if (file_exists($cacheFile)) {
             try {
                 $data = file_get_contents($cacheFile);
-                if ($data === false) {
+                if ($data === false || $data === '') {
                     return null;
                 }
-                return unserialize($data) ?: null;
+                $decoded = json_decode($data, true);
+                return is_array($decoded) ? $decoded : null;
             } catch (\Throwable $e) {
                 return null;
             }
@@ -407,7 +486,7 @@ class PluginCacheManager
      */
     public function cachePluginConfig(string $pluginName, array $config): bool
     {
-        $serialized = serialize($config);
+        $encoded = json_encode($config, JSON_UNESCAPED_UNICODE);
 
         // PSR-16 缓存
         if ($this->cache !== null && $this->cacheEnabled) {
@@ -422,8 +501,19 @@ class PluginCacheManager
         $configCacheDir = self::PLUGIN_CACHE_DIR . '/configs';
         $this->ensureCacheDirectory($configCacheDir);
 
-        $cacheFile = "{$configCacheDir}/{$pluginName}.php";
-        return file_put_contents($cacheFile, $serialized) !== false;
+        $cacheFile = "{$configCacheDir}/" . $this->sanitizePluginName($pluginName) . '.json';
+        return file_put_contents($cacheFile, $encoded) !== false;
+    }
+
+    /**
+     * 清理插件名称，防止经缓存文件路径造成目录穿越
+     *
+     * @param string $pluginName 插件名称
+     * @return string 仅包含字母、数字、下划线、连字符的名称
+     */
+    private function sanitizePluginName(string $pluginName): string
+    {
+        return preg_replace('/[^A-Za-z0-9_\-]/', '', $pluginName) ?: 'unknown';
     }
 
     /**
@@ -451,7 +541,7 @@ class PluginCacheManager
         $stats = [
             'route_cache_exists' => file_exists(self::ROUTE_CACHE_FILE),
             'route_cache_size' => 0,
-            'manifest_cache_exists' => file_exists(self::PLUGIN_CACHE_DIR . '/manifests.php'),
+            'manifest_cache_exists' => file_exists(self::PLUGIN_CACHE_DIR . '/manifests.json'),
             'config_cache_count' => 0,
             'config_cache_size' => 0,
         ];
@@ -462,7 +552,10 @@ class PluginCacheManager
 
         $configCacheDir = self::PLUGIN_CACHE_DIR . '/configs';
         if (is_dir($configCacheDir)) {
-            $files = glob($configCacheDir . '/*.php') ?: [];
+            $files = array_merge(
+                glob($configCacheDir . '/*.php') ?: [],
+                glob($configCacheDir . '/*.json') ?: []
+            );
             $stats['config_cache_count'] = count($files);
             foreach ($files as $file) {
                 $stats['config_cache_size'] += filesize($file) ?: 0;

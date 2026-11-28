@@ -61,6 +61,9 @@ final class ThinkTempServiceProvider implements ServiceProviderInterface
                 // 使用 param() 来引用上面定义的参数
                 param('think_template.config'),
             ])
+            // non-shared：think\Template 的 assign() 数据在 fetch 后不清理，
+            // shared 单例会把上一请求的模板变量残留到下一请求（常驻进程串扰）
+            ->share(false)
             ->public(); // 允许从容器外部获取
     }
 

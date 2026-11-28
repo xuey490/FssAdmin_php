@@ -833,8 +833,16 @@ class Router
              // 修正逻辑：原版是从 1 递增，这里建议倒序或正序根据业务习惯
              // 这里采用标准逻辑：尝试把 segments[0...i] 组合成方法名
              $actionName = $this->buildActionName(array_slice($segments, 0, $i));
-             
+
              if (in_array($actionName, $methods, true)) {
+                 // 安全防护：写操作禁止通过 GET/HEAD 触发。
+                 // 显式路由因 HTTP 方法不匹配抛 MethodNotAllowedException 后会穿透到自动路由，
+                 // 若不限定方法，GET /user/destroy/1 这类请求可被预取/爬虫触发造成数据破坏。
+                 if ($this->isWriteActionName($actionName)
+                     && in_array(strtoupper($httpMethod), ['GET', 'HEAD'], true)) {
+                     continue;
+                 }
+
                  return [
                      'method' => $actionName,
                      'params' => $this->extractParams(array_slice($segments, $i)),
@@ -932,6 +940,22 @@ class Router
             'DELETE' => 'destroy',
             default  => 'index',
         };
+    }
+
+    /**
+     * 判断动作名是否属于写操作（自动路由防误触发黑名单）
+     *
+     * @param string $actionName 动作名
+     */
+    private function isWriteActionName(string $actionName): bool
+    {
+        $writeActions = [
+            'store', 'update', 'destroy', 'create', 'save', 'delete', 'del',
+            'remove', 'edit', 'insert', 'drop', 'truncate', 'clear', 'reset',
+            'import', 'batchdelete', 'forcedelete', 'forcibledelete',
+        ];
+
+        return in_array(strtolower($actionName), $writeActions, true);
     }
 
     /**

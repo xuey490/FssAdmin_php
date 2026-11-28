@@ -42,6 +42,9 @@ final class ValidateServiceProvider implements ServiceProviderInterface
         $services->set('validate', Validate::class)
             // 使用 factory() 方法，并指向工厂类
             ->factory([service(ThinkValidatorFactory::class), 'create'])
+            // non-shared：think\Validate 的 rule() 调用会累积到实例上，
+            // shared 单例下跨请求/跨验证复用同一实例会互相污染规则集
+            ->share(false)
             ->public(); // 允许从容器外部获取
     }
 

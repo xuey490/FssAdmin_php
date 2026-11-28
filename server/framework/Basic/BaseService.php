@@ -68,7 +68,6 @@ abstract class BaseService
      */
     public function __construct()
     {
-        $db = app('db');
         $this->inject();
         $this->initialize();
     }

@@ -177,8 +177,12 @@ abstract class BaseRepository implements RepositoryInterface
     public function findOneBy(array $criteria, array $with = []): mixed
     {
         try {
-            $cacheKey = $this->getCacheKey('findOneBy', $criteria, $with);
-            if ($this->cache && $this->cache->has($cacheKey)) {
+            // 缓存开关：闭包条件/全局禁用时不缓存，也不生成缓存键
+            // （normalizeParams 遇闭包会抛异常，须先判定再生成键）
+            $cacheEnabled = $this->isCacheEnabled(__FUNCTION__, func_get_args());
+            $cacheKey = $cacheEnabled ? $this->getCacheKey('findOneBy', $criteria, $with) : '';
+
+            if ($cacheEnabled && $this->cache !== null && $this->cache->has($cacheKey)) {
                 return $this->cache->get($cacheKey);
             }
 
@@ -187,7 +191,7 @@ abstract class BaseRepository implements RepositoryInterface
 
             $result = $this->factory->isEloquent() ? $query->first() : ($query->find() ?: null);
 
-            if ($this->cache && $result) {
+            if ($cacheEnabled && $this->cache !== null && $result) {
                 $this->cache->set($cacheKey, $result, $this->cacheTtl);
             }
 
@@ -209,14 +213,15 @@ abstract class BaseRepository implements RepositoryInterface
         try {
 
 			// 缓存开关：不启用则直接查询数据库
+			// （闭包条件/全局禁用时不缓存，也不生成缓存键，normalizeParams 遇闭包会抛异常）
 			$cacheEnabled = $this->isCacheEnabled(__FUNCTION__, func_get_args());
-			$cacheKey = $this->getCacheKey('findAll', $criteria, $orderBy, $limit, $with);
+			$cacheKey = $cacheEnabled ? $this->getCacheKey('findAll', $criteria, $orderBy, $limit, $with) : '';
 
 			// 尝试从缓存获取
 			if ($cacheEnabled && $this->cache !== null && $this->cache->has($cacheKey)) {
 				return $this->cache->get($cacheKey);
 			}
-			
+
             $query = $this->buildQuery($this->newQuery(), $criteria, $orderBy);
             $query = $this->applyWith($query, $with);
 
@@ -226,7 +231,7 @@ abstract class BaseRepository implements RepositoryInterface
 
             $result = $this->factory->isEloquent() ? $query->get() : $query->select();
 
-            if ($this->cache && $result) {
+            if ($cacheEnabled && $this->cache !== null && $result) {
                 $this->cache->set($cacheKey, $result, $this->cacheTtl);
             }
 
@@ -368,6 +373,12 @@ abstract class BaseRepository implements RepositoryInterface
             if (isset($criteria['id'])) {
                 $id = $criteria['id'];
                 $criteria = ['id' => $id];
+            }
+
+            // 空条件守卫：无任何限定条件的 delete 等价于全表删除，
+            // 一旦上游把空条件透传即灾难性误删，必须拒绝执行
+            if ($criteria === []) {
+                throw new \InvalidArgumentException('delete() 拒绝执行：删除条件不能为空（防止全表删除）');
             }
 
             $result = false;
@@ -563,6 +574,9 @@ abstract class BaseRepository implements RepositoryInterface
 			// 基础维度：模型类 + 方法名
 			'model' => $this->modelClass,
 			'method' => $method,
+
+			// 失效代数：clearCache() 无 key 时递增，使本仓库旧缓存整体失效
+			'gen' => $this->getCacheGeneration(),
 			
 			// 动态维度1：方法的所有入参（查询条件、排序、分页、关联等）
 			'params' => $this->normalizeParams($params),
@@ -661,7 +675,29 @@ abstract class BaseRepository implements RepositoryInterface
 
 
     /**
+     * 获取当前缓存失效代数（clearCache 无 key 时递增使旧缓存整体失效）
+     */
+    private function getCacheGeneration(): string
+    {
+        if ($this->cache === null) {
+            return '0';
+        }
+
+        try {
+            /** @var mixed $gen */
+            $gen = $this->cache->get('repo_generation:' . md5((string) $this->modelClass), 0);
+
+            return (string) (is_numeric($gen) ? (int) $gen : 0);
+        } catch (\Throwable) {
+            return '0';
+        }
+    }
+
+    /**
      * 清除缓存
+     *
+     * 无 $key 时通过递增失效代数实现整仓失效（PSR-16 不支持按前缀删除，
+     * 原实现为空操作，导致写操作后查询缓存最长 cacheTtl 内不失效）
      */
     protected function clearCache(?string $key = null): void
     {
@@ -671,9 +707,17 @@ abstract class BaseRepository implements RepositoryInterface
 
         if ($key) {
             $this->cache->delete($key);
-        } else {
-            // 可以实现按前缀清除缓存
-            // $this->cache->deleteMatching("repo:{$this->modelClass}:*");
+
+            return;
+        }
+
+        try {
+            $genKey = 'repo_generation:' . md5((string) $this->modelClass);
+            /** @var mixed $gen */
+            $gen = $this->cache->get($genKey, 0);
+            $this->cache->set($genKey, (is_numeric($gen) ? (int) $gen : 0) + 1, $this->cacheTtl);
+        } catch (\Throwable) {
+            // 缓存不可用时不影响业务写入
         }
     }
 

@@ -85,8 +85,14 @@ trait CrudFilterTrait
         $model   = $this->service->getModel();
         $columns = $model->getFields();
 
+        // 兼容两种 getFields 返回格式：LA 列表 vs TP [字段名 => 类型] 映射。
+        // 映射格式直接 in_array 会拿"类型值"比较，把合法字段全部误删。
+        if ($columns !== [] && !array_is_list($columns)) {
+            $columns = array_keys($columns);
+        }
+
         foreach ($data as $col => $v) {
-            if (! in_array($col, $columns) && ! in_array($col, $skipKeys)) {
+            if (! in_array($col, $columns, true) && ! in_array($col, $skipKeys, true)) {
                 unset($data[$col]);
             }
         }

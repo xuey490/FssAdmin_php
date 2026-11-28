@@ -61,26 +61,29 @@ trait TpBelongsToTenant
 	
     /**
      * 临时忽略租户隔离（链式调用）
-     * 
+     *
      * 用于超级管理员查看所有租户数据的场景。
-     * 
+     *
      * 用法示例：
-     *   User::ignoreTenant()->find(123);
-     * 
+     *   User::ignoreTenant()->find(123)->restoreTenant();
+     *
+     * ⚠️ 链式开启后必须调用 restoreTenant() 恢复，否则忽略标志残留，
+     * 常驻进程后续请求将全部跨租户可见。推荐改用 withIgnoreTenant()（自动恢复）。
+     *
      * @return static 返回模型实例，支持链式调用
      */
     public function ignoreTenant(): static
     {
         TenantContext::ignore();
         return $this;
-    }	
+    }
 
     /**
      * 恢复租户隔离
-     * 
+     *
      * 在调用 ignoreTenant() 后，手动恢复租户隔离机制。
      * 一般用于链式操作后恢复状态。
-     * 
+     *
      * @return static 返回模型实例，支持链式调用
      */
     public function restoreTenant(): static
@@ -91,14 +94,14 @@ trait TpBelongsToTenant
 
     /**
      * 临时超管访问闭包执行
-     * 
-     * 在闭包内临时忽略租户隔离，执行完毕后自动恢复。
-     * 
+     *
+     * 在闭包内临时忽略租户隔离，执行完毕后自动恢复（推荐范式）。
+     *
      * 用法示例：
      *   User::withIgnoreTenant(function () {
      *       return User::all();
      *   });
-     * 
+     *
      * @param Closure $closure 需要在忽略租户隔离下执行的闭包
      * @return mixed 闭包的返回值
      */

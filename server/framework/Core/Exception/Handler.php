@@ -30,9 +30,45 @@ class Handler
         // 从配置服务中读取 debug 模式，默认 false
         $this->debug = $config->get('app.debug', false);
 
-        // 如果是 Web 请求，尝试从 $_SERVER 获取
-        $incoming        = $_SERVER['HTTP_X_REQUEST_ID'] ?? null;
-        $this->requestId = $incoming ?: generateRequestId();
+        // Handler 是容器单例（Workerman 常驻进程），构造期的 requestId
+        // 会被整个进程生命周期复用导致日志失真——改为按需惰性解析
+        $this->requestId = '';
+    }
+
+    /**
+     * 获取当前请求的 requestId（按请求惰性解析）
+     *
+     * 客户端传入的 X-Request-Id 必须通过格式白名单校验（^[A-Za-z0-9\-_]{1,64}$），
+     * 防止未过滤的值直接进入日志造成日志伪造/注入。
+     */
+    public function getRequestId(): string
+    {
+        if ($this->requestId !== '') {
+            return $this->requestId;
+        }
+
+        $incoming = null;
+        $request = null;
+        try {
+            if (function_exists('app')) {
+                $request = app('request');
+            }
+        } catch (\Throwable $e) {
+            $request = null;
+        }
+
+        if ($request instanceof \Symfony\Component\HttpFoundation\Request) {
+            $incoming = $request->headers->get('X-Request-Id');
+        }
+
+        // 白名单校验：仅接受安全的 requestId 字符
+        if (is_string($incoming) && preg_match('/^[A-Za-z0-9\-_]{1,64}$/', $incoming) === 1) {
+            $this->requestId = $incoming;
+        } else {
+            $this->requestId = generateRequestId();
+        }
+
+        return $this->requestId;
     }
 
     /**
@@ -40,7 +76,7 @@ class Handler
      */
     public function report(\Throwable $e): void
     {
-        
+
         $logger = app('log');
         // 你可以根据异常类型选择 error、critical 等级别
         $logger->error('Uncaught Exception', [
@@ -49,7 +85,7 @@ class Handler
             'file'       => $e->getFile(),
             'line'       => $e->getLine(),
             'trace'      => $e->getTraceAsString(),
-            'request_id'	=> $this->requestId,
+            'request_id'	=> $this->getRequestId(),
         ]);
     }
 
@@ -74,7 +110,7 @@ class Handler
             $class   = htmlspecialchars(get_class($e));
             // $message = htmlspecialchars($e->getMessage());
             $displayFile = htmlspecialchars($file);
-            $reqId       = htmlspecialchars($this->requestId);
+            $reqId       = htmlspecialchars($this->getRequestId(), ENT_QUOTES, 'UTF-8');
 
             $message = htmlspecialchars(str_replace(BASE_PATH, '/\\', $e->getMessage()));
             // $fullTrace   = htmlspecialchars(str_replace(BASE_PATH , '' ,$e->getTraceAsString()) );
@@ -217,7 +253,7 @@ class Handler
             http_response_code(500);
             echo '<h1>Server Error</h1>';
             echo "<p>We're sorry, something went wrong on our end.</p>";
-            echo '<p><small>Request-ID: <code>' . htmlspecialchars($this->requestId) . '</code></small></p>';
+            echo '<p><small>Request-ID: <code>' . htmlspecialchars($this->getRequestId(), ENT_QUOTES, 'UTF-8') . '</code></small></p>';
         }
     }
 

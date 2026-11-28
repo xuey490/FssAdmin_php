@@ -85,10 +85,12 @@ final class SessionServiceProvider implements ServiceProviderInterface
                             'lock_ttl'       => 30000,         // 锁过期时间 ms（用于 SET PX）
                         ],
                     ])
+                    ->share(false)
                     ->public();
 
                 $services->set('session.storage', NativeSessionStorage::class)
                     ->args([$sessionOptions, service('session.handler')])
+                    ->share(false)
                     ->public();
                 break;
             case 'redis':
@@ -101,10 +103,12 @@ final class SessionServiceProvider implements ServiceProviderInterface
                             'ttl'    => $ttl,
                         ],
                     ])
+                    ->share(false)
                     ->public();
 
                 $services->set('session.storage', NativeSessionStorage::class)
                     ->args([$sessionOptions, service('session.handler')])
+                    ->share(false)
                     ->public();
                 break;
             case 'file':
@@ -113,21 +117,28 @@ final class SessionServiceProvider implements ServiceProviderInterface
                 $services->set('session.handler', FileSessionHandler::class)
                     ->call('setSavePath', [$fileSavePath])
                     ->call('setPrefix', [$sessionOptions['name'] ?? 'sess'])
+                    ->share(false)
                     ->public();
 
                 $services->set('session.handler.strict', StrictSessionHandler::class)
                     ->args([service('session.handler')])
+                    ->share(false)
                     ->public();
 
                 $services->set('session.storage', NativeSessionStorage::class)
                     ->args([$sessionOptions, service('session.handler.strict')])
+                    ->share(false)
                     ->public();
                 break;
         }
 
         // === 4. 注册 Session 服务 ===
+        // Workerman 常驻进程：Session/Storage/Handler 必须按请求实例化。
+        // shared 单例下 NativeSessionStorage 一旦 start 即复用首个请求的
+        // 会话数据与 session id，造成跨用户会话串扰。
         $services->set('session', Session::class)
             ->args([service('session.storage')])
+            ->share(false)
             ->public();
     }
 

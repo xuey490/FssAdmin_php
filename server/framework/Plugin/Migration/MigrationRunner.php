@@ -108,8 +108,8 @@ class MigrationRunner
         $executed = $this->getExecutedMigrations($pluginName);
         $rolledBack = [];
 
-        // 按执行时间倒序排列
-        $executed = array_reverse($executed);
+        // getExecutedMigrations 已按 id 倒序（最新执行的在前），
+        // 回滚必须先回滚最新的迁移，否则被依赖的旧迁移先被删除会导致依赖它的迁移 down() 失败
 
         if ($steps > 0) {
             $executed = array_slice($executed, 0, $steps);

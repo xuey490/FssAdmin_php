@@ -41,7 +41,12 @@ final class LoggerServiceProvider implements ServiceProviderInterface
             ->public();
 
         $services->set('log_cache', LoggerCache::class)
-            ->args([$logConfig])
+            // LoggerCache 构造签名为 (string $channel, string $logFile)，
+            // 传整个配置数组会在解析时 TypeError——改为映射所需键
+            ->args([
+                $logConfig['channel'] ?? 'app',
+                $logConfig['file'] ?? (BASE_PATH . '/storage/app.log'),
+            ])
             ->public();
     }
 

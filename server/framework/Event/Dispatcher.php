@@ -88,8 +88,22 @@ class Dispatcher implements EventDispatcherInterface
                 continue;
             }
 
-            // 执行监听器
-            $callable($event);
+            // 执行监听器（异常隔离：单个监听器失败不阻断主流程与后续监听器）
+            try {
+                $callable($event);
+            } catch (\Throwable $e) {
+                $listenerName = is_string($listener) ? $listener : (is_array($listener) ? implode('@', array_map('strval', $listener)) : get_class($event));
+                try {
+                    error_log(sprintf(
+                        '[EventDispatcher] 监听器异常（已隔离）event=%s listener=%s: %s',
+                        $eventClass,
+                        $listenerName,
+                        $e->getMessage()
+                    ));
+                } catch (\Throwable) {
+                    // 日志通道故障时忽略
+                }
+            }
 
             // 如果事件实现了可停止接口，且已停止，则中断后续执行
             if ($event instanceof StoppableEventInterface && $event->isPropagationStopped()) {

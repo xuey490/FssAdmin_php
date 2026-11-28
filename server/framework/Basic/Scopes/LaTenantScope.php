@@ -135,11 +135,12 @@ class LaTenantScope implements Scope
                 ->where($builder->getModel()->qualifyColumn('tenant_id'), '=', $tenantId);
         });
 
-        // 查询所有租户的数据（超管使用，保留作用域但忽略上下文）
-        $builder->macro('allTenants', function (Builder $builder) {
-            return TenantContext::withIgnore(function () use ($builder) {
-                return $builder;
-            });
+        // 查询所有租户的数据（超管使用）
+        // 注意：不能依赖 TenantContext::withIgnore() —— withIgnore 在闭包返回后
+        // 立即恢复忽略标志，而全局作用域是在查询执行（get/first）时才应用，
+        // 届时忽略标志已还原，租户过滤依然生效。必须直接移除作用域。
+        $builder->macro('allTenants', function (Builder $builder) use ($scope) {
+            return $builder->withoutGlobalScope($scope);
         });
     }
 

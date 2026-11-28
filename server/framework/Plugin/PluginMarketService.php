@@ -120,18 +120,41 @@ class PluginMarketService
      */
     public function download(string $name, string $version, ?string $market = null): string
     {
+        // 严格校验插件名/版本号，防止经文件名注入造成目录穿越写任意文件
+        $safeName = $this->sanitizeSlug($name);
+        $safeVersion = $this->sanitizeSlug($version);
+
         $baseUrl = $market ?? $this->config['official_url'];
-        $downloadUrl = "{$baseUrl}/plugins/{$name}/download?version={$version}";
+        $downloadUrl = "{$baseUrl}/plugins/{$safeName}/download?version={$safeVersion}";
 
         // 创建临时文件
         $tmpPath = $this->config['download_path'];
-        $filename = "{$name}-{$version}.zip";
+        $filename = "{$safeName}-{$safeVersion}.zip";
         $savePath = "{$tmpPath}/{$filename}";
 
         // 下载文件
         $this->downloadFile($downloadUrl, $savePath);
 
         return $savePath;
+    }
+
+    /**
+     * 校验并清理插件标识（名称/版本号）
+     *
+     * 仅允许字母、数字、点、下划线、连字符，且禁止 ".."，杜绝目录穿越。
+     *
+     * @param string $value 原始输入
+     * @return string 清理后的安全标识
+     * @throws \InvalidArgumentException 输入非法时抛出
+     */
+    private function sanitizeSlug(string $value): string
+    {
+        $clean = preg_replace('/[^A-Za-z0-9._\-]/', '', $value);
+        if ($clean === null || $clean === '' || str_contains($clean, '..')) {
+            throw new \InvalidArgumentException('非法的插件名称或版本号');
+        }
+
+        return $clean;
     }
 
     /**

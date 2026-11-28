@@ -133,16 +133,44 @@ abstract class BaseController
     }
 
     /**
-     * 缓存解析后的 JSON body
-     * @var array<mixed>|null
+     * 统一的异常 → 失败响应转换（信息脱敏）
+     *
+     * 本项目惯例：服务层用 \Exception/\RuntimeException 抛业务校验消息
+     * （如"用户名已存在"），这类消息对客户端可读，透传保留用户体验；
+     * 而 PDO/数据库查询/类型错误等内部异常消息会泄漏表结构、SQL、路径，
+     * 必须脱敏为通用提示并落日志。
+     *
+     * @param \Throwable $e 捕获的异常
+     * @param int $code 响应 code（业务失败一般 400/403）
+     * @return BaseJsonResponse
      */
-    /** @var array<mixed> */
-    /** @var array<mixed> */
-    /** @var array<mixed> */
-    /** @var array<mixed>  */
-    /** @var array<mixed>  */
-    protected ?array /** @var array<mixed>  */
-$jsonBodyCache = null;
+    protected function failFromException(\Throwable $e, int $code = 400): BaseJsonResponse
+    {
+        // PDOException（含其子类 QueryException，数据库相关异常全部命中）
+        // 与 Error（含 TypeError 等引擎错误）属于内部异常，消息必须脱敏；
+        // 其余按项目惯例视为业务校验异常，消息原样透传
+        $isInternal = $e instanceof \PDOException
+            || $e instanceof \Error;
+
+        if (!$isInternal) {
+            // 业务校验类消息：按原样返回
+            return $this->fail($e->getMessage(), $code);
+        }
+
+        // 内部异常：日志落详情，响应脱敏
+        try {
+            app('log')->error('[Controller] 内部异常已脱敏', [
+                'exception' => get_class($e),
+                'message' => $e->getMessage(),
+                'file' => $e->getFile() . ':' . $e->getLine(),
+            ]);
+        } catch (\Throwable $logError) {
+            // 日志通道异常时降级到 error_log
+            error_log('[Controller] ' . get_class($e) . ': ' . $e->getMessage());
+        }
+
+        return $this->fail('系统繁忙，请稍后再试', 500);
+    }
 
     /**
      * 获取当前请求对象
@@ -154,6 +182,49 @@ $jsonBodyCache = null;
     protected function getCurrentRequest(?Request $request = null): Request
     {
         return $request ?? $this->request;
+    }
+
+    /**
+     * 获取并缓存 JSON Body
+     *
+     * 缓存挂在 Request attributes 上（随请求对象销毁），避免常驻进程下
+     * static 缓存因 spl_object_id 复用导致跨请求数据串扰与内存泄漏。
+     * JSON 请求优先返回 XssFilterMiddleware 写入 request bag 的过滤后数据，
+     * 防止原始 body 绕过 XSS 过滤层。
+     *
+     * @param Request|null $request 请求对象（可选）
+     * @return array<mixed> */
+    protected function getJsonBody(?Request $request = null): array
+    {
+        $req = $this->getCurrentRequest($request);
+
+        if ($req->attributes->has('_json_body_cache')) {
+            /** @var mixed $cached */
+            $cached = $req->attributes->get('_json_body_cache');
+
+            return is_array($cached) ? $cached : [];
+        }
+
+        $contentType = (string) $req->headers->get('CONTENT_TYPE');
+        $decoded = [];
+
+        $content = $req->getContent();
+        if ($content !== '') {
+            $tmp = json_decode($content, true);
+            if (is_array($tmp)) {
+                $decoded = $tmp;
+            }
+        }
+
+        if (str_contains(strtolower($contentType), 'application/json') && $req->request->count() > 0) {
+            /** @var array<mixed> $filtered */
+            $filtered = $req->request->all();
+            $decoded = $filtered;
+        }
+
+        $req->attributes->set('_json_body_cache', $decoded);
+
+        return $decoded;
     }
 
     /**
@@ -215,37 +286,6 @@ $jsonBodyCache = null;
             $req->request->all(),
             $this->getJsonBody($req)
         );
-    }
-
-    /**
-     * 获取并缓存 JSON Body
-     *
-     * @param Request|null $request 请求对象（可选）
-     * @return array<mixed> */
-    protected function getJsonBody(?Request $request = null): array
-    {
-        $req = $this->getCurrentRequest($request);
-
-        // 使用请求对象的哈希作为缓存键，确保不同请求有独立缓存
-        $cacheKey = spl_object_id($req);
-
-        static $cache = [];
-
-        if (isset($cache[$cacheKey])) {
-            return $cache[$cacheKey];
-        }
-
-        $cache[$cacheKey] = [];
-        $content = $req->getContent();
-
-        if (!empty($content)) {
-            $decoded = json_decode($content, true);
-            if (is_array($decoded)) {
-                $cache[$cacheKey] = $decoded;
-            }
-        }
-
-        return $cache[$cacheKey];
     }
 
 

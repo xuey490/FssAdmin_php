@@ -169,10 +169,21 @@ class ThinkphpORMFactory
     }
 
     /**
+     * 校验排序表达式安全性（与 LaravelORMFactory 同规则，允许 `column ASC/DESC[, column2 ASC/DESC]`）
+     *
+     * @param string $order 排序表达式
+     * @return bool 是否安全
+     */
+    private static function isOrderExpressionSafe(string $order): bool
+    {
+        return preg_match('/^[a-zA-Z0-9_`\s,]+( ASC| DESC)?$/i', $order) === 1;
+    }
+
+    /**
      * 应用字段选择
-     * 
+     *
      * 设置查询返回的字段列表。
-     * 
+     *
      * @param Query        $query 查询构建器实例
      * @param array<mixed>|string $field 字段列表，支持数组或逗号分隔的字符串
      * @return void
@@ -258,7 +269,7 @@ class ThinkphpORMFactory
             $query->with($with);
         }
 
-        if ($order !== '') {
+        if ($order !== '' && self::isOrderExpressionSafe($order)) {
             $query->orderRaw($order);
         }
 
@@ -341,7 +352,7 @@ class ThinkphpORMFactory
             $query->with($with);
         }
 
-        if ($order !== '') {
+        if ($order !== '' && self::isOrderExpressionSafe($order)) {
             $query->orderRaw($order);
         }
 
@@ -726,13 +737,33 @@ class ThinkphpORMFactory
      */
     public function bcInc(mixed $key, string $incField, string $inc, ?string $keyField = null, int $acc = 2): bool
     {
+        // 注入防护：字段名合法列名 + 增量纯数值
+        if (!self::isSafeColumnName($incField) || !self::isSafeColumnName($keyField ?: 'id')) {
+            throw new \InvalidArgumentException('非法的字段名');
+        }
+        if (!is_numeric($inc)) {
+            throw new \InvalidArgumentException('增量必须是数值');
+        }
+
         $pk = $keyField ?: $this->getPk();
         $query = $this->getModel()->where($pk, $key);
-        
+
         // ThinkPHP Db::raw
+        $safeInc = (string)(float)$inc;
         return $query->update([
-            $incField => Db::raw("COALESCE($incField, 0) + CAST($inc AS DECIMAL(20, $acc))")
+            $incField => Db::raw("COALESCE({$incField}, 0) + CAST({$safeInc} AS DECIMAL(20, {$acc}))")
         ]) > 0;
+    }
+
+    /**
+     * 校验列名仅包含安全字符（字母、数字、下划线、点、反引号）
+     *
+     * @param string $field 待校验字段名
+     * @return bool 是否安全
+     */
+    private static function isSafeColumnName(string $field): bool
+    {
+        return preg_match('/^[a-zA-Z0-9_.`]+$/', $field) === 1;
     }
 
     /**
