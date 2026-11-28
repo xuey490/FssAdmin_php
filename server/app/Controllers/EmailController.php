@@ -54,7 +54,7 @@ class EmailController extends BaseController
             $count = $this->mailLogService->delete($ids);
             return $this->success(['count' => $count], '删除成功');
         } catch (\Throwable $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 

@@ -18,6 +18,7 @@ use Framework\Basic\BaseJsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Framework\Attributes\Route;
 use Framework\Attributes\Auth;
+use Framework\Attributes\Permission;
 
 /**
  * RedisController Redis监控控制器
@@ -127,15 +128,23 @@ class RedisController extends BaseController
     }
 
     /**
-     * 清空所有缓存
+     * 清空所有缓存（高危：FLUSHALL 不可恢复）
+     *
+     * 双保险：必须显式携带 confirm=yes 参数才会执行，防止误触发。
      *
      * @param Request $request 请求对象
      * @return BaseJsonResponse
      */
     #[Route(path: '/api/system/redis/flush', methods: ['POST'], name: 'redis.flush')]
     #[Auth(required: true, roles: ['super_admin'])]
+    #[Permission('core:server:clear')]
     public function flush(Request $request): BaseJsonResponse
     {
+        // 显式确认参数：FLUSHALL 不可恢复，防止误操作/CSRF 式触发
+        if ((string) $this->input('confirm', '', false, $request) !== 'yes') {
+            return $this->fail('高危操作：请显式携带 confirm=yes 参数确认清空全部缓存');
+        }
+
         $result = $this->redisService->flushAll();
         return $result
             ? $this->success([], '缓存已清空')

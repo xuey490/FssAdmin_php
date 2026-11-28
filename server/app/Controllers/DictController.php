@@ -118,7 +118,7 @@ class DictController extends BaseController
             $dictType = $this->dictService->createType($data, $operator);
             return $this->success(['id' => $dictType->id], '创建成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -160,7 +160,7 @@ class DictController extends BaseController
             $this->dictService->updateType($id, $data, $operator);
             return $this->success([], '更新成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -180,7 +180,7 @@ class DictController extends BaseController
             $this->dictService->deleteType($id);
             return $this->success([], '删除成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -316,7 +316,7 @@ class DictController extends BaseController
             $dictData = $this->dictService->createData($data, $operator);
             return $this->success(['id' => $dictData->id], '创建成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -360,7 +360,7 @@ class DictController extends BaseController
             $this->dictService->updateData($id, $data, $operator);
             return $this->success([], '更新成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -384,7 +384,7 @@ class DictController extends BaseController
             $count = $this->dictService->batchDeleteData($ids);
             return $this->success(['count' => $count], '删除成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -404,7 +404,7 @@ class DictController extends BaseController
             $this->dictService->deleteData($id);
             return $this->success([], '删除成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 

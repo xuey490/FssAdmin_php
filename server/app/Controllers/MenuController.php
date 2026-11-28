@@ -294,7 +294,7 @@ class MenuController extends BaseController
             $menu = $this->menuService->create($data, $operator);
             return $this->success(['id' => $menu->id], '创建成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -324,7 +324,7 @@ class MenuController extends BaseController
             $this->menuService->update((int)$id, $data, $operator);
             return $this->success([], '更新成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -345,7 +345,7 @@ class MenuController extends BaseController
             return $this->success([], '删除成功');
         } catch (\Exception $e) {
             error_log($e->getMessage());
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 

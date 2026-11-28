@@ -31,7 +31,6 @@ class ConfigController extends BaseController
     }
 
     // ==================== 配置组管理 ====================
-
     #[Route(path: '/api/core/configGroup/list', methods: ['GET'], name: 'config.group.list')]
     #[Auth(required: true)]
     #[Permission('core:config:index')]
@@ -59,7 +58,7 @@ class ConfigController extends BaseController
             $id = $this->configGroupService->save($data, $operator);
             return $this->success(['id' => $id], '保存成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -76,7 +75,7 @@ class ConfigController extends BaseController
             $this->configGroupService->update($id, $data, $operator);
             return $this->success([], '更新成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -91,7 +90,7 @@ class ConfigController extends BaseController
             $this->configGroupService->delete($id);
             return $this->success([], '删除成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -109,16 +108,24 @@ class ConfigController extends BaseController
     }
 
     // ==================== 配置项管理 ====================
-
     /**
      * 按配置键获取配置值（公开接口，登录页等场景使用）
+     *
+     * 公开白名单：仅允许登录页/站点展示所需的非敏感键，
+     * 防止未登录用户枚举读取 sys_config 任意键值（含 SMTP 凭据类配置）。
      */
+    private const PUBLIC_CONFIG_KEYS = ['site_name', 'site_logo', 'site_title', 'site_copyright', 'sponsor_window', 'login_window'];
+
     #[Route(path: '/api/core/config/public/{key}', methods: ['GET'], name: 'config.publicValue')]
     public function publicValue(Request $request): BaseJsonResponse
     {
         $key = trim((string)$request->attributes->get('key'));
         if ($key === '') {
             return $this->fail('配置键不能为空');
+        }
+
+        if (!in_array($key, self::PUBLIC_CONFIG_KEYS, true)) {
+            return $this->fail('配置键不存在', 404);
         }
 
         $value = $this->configService->getByKey($key);
@@ -162,7 +169,7 @@ class ConfigController extends BaseController
             $id = $this->configService->save($data, $operator);
             return $this->success(['id' => $id], '保存成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -179,7 +186,7 @@ class ConfigController extends BaseController
             $this->configService->update($id, $data, $operator);
             return $this->success([], '更新成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -197,7 +204,7 @@ class ConfigController extends BaseController
             $count = $this->configService->delete($ids);
             return $this->success(['count' => $count], '删除成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -219,25 +226,21 @@ class ConfigController extends BaseController
             $this->configService->batchUpdate($configs, $operator);
             return $this->success([], '批量更新成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
     // ==================== 辅助方法 ====================
-
-    /**
-     */
     protected function getOperatorId(Request $request): int
     {
         $user = $request->attributes->get('user');
         return $user['id'] ?? 0;
     }
 
+
     /**
-     */
-        /**
      * @return array<array-key, mixed>
-         */
+    */
     private function parseBody(Request $request): array
     {
         $body = [];

@@ -62,7 +62,7 @@ class LogController extends BaseController
             $count = $this->loginLogService->delete($ids);
             return $this->success(['count' => $count], '删除成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -100,7 +100,7 @@ class LogController extends BaseController
             $count = $this->operationLogService->delete($ids);
             return $this->success(['count' => $count], '删除成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 

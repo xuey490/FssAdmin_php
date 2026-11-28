@@ -95,7 +95,7 @@ class UserController extends BaseController
         if ($id === self::SYSTEM_PROTECTED_USER_ID) {
             return $this->fail('系统内置用户不允许编辑');
         }
-        $result = $this->userService->getDetail($id);
+        $result = $this->userService->getDetail($id, $this->getOperatorId($request));
 
         if (!$result) {
             return $this->fail('用户不存在', 404);
@@ -160,7 +160,7 @@ class UserController extends BaseController
             return $this->success(['id' => $user->id], '创建成功');
         } catch (\Exception $e) {
             //dump('创建用户失败: ' . $e->getMessage());
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -210,7 +210,12 @@ class UserController extends BaseController
             if (in_array($k, $allowEmptyFields, true) && $v === '') return true; // 允许清空头像/备注
             return $v !== null && $v !== '';
         }, ARRAY_FILTER_USE_BOTH);
-        
+
+        // 密码长度校验（与 resetPassword 口径一致；空值表示不修改已在上一步过滤）
+        if (isset($data['password']) && is_string($data['password']) && strlen($data['password']) < 6) {
+            return $this->fail('密码长度不能少于6位');
+        }
+
         // 获取操作人ID
         $operator = $this->getOperatorId($request);
 
@@ -220,7 +225,7 @@ class UserController extends BaseController
         } catch (\Throwable $e) {
             error_log("[UserController::update] 用户更新失败 user_id={$id} error={$e->getMessage()} file={$e->getFile()}:{$e->getLine()}");
             error_log("[UserController::update] trace: {$e->getTraceAsString()}");
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -238,18 +243,46 @@ class UserController extends BaseController
 
         $id = (int)$request->attributes->get('id');
 
+        $operatorId = $this->getOperatorId($request);
+
+        // 支持批量删除：原实现只取 $ids[0] 静默丢删其余 ID
         if ($id === 0) {
             $ids = $this->parseIds($request);
-            if (!empty($ids)) {
-                $id = $ids[0];
-            }
-            if ($id === 0) {
+            if (empty($ids)) {
                 return $this->fail('Id不能为空!');
             }
+
+            $deleted = 0;
+            $errors = [];
+            foreach ($ids as $batchId) {
+                $batchId = (int) $batchId;
+                if ($batchId === self::SYSTEM_PROTECTED_USER_ID) {
+                    $errors[] = "用户 {$batchId}: 系统内置用户不允许删除";
+                    continue;
+                }
+                if ($batchId === $operatorId) {
+                    $errors[] = "用户 {$batchId}: 不能删除自己";
+                    continue;
+                }
+                try {
+                    $this->userService->delete($batchId, $operatorId);
+                    $deleted++;
+                } catch (\Throwable $e) {
+                    $errors[] = "用户 {$batchId}: " . $e->getMessage();
+                }
+            }
+
+            if ($deleted === 0) {
+                return $this->fail($errors !== [] ? implode('; ', $errors) : '删除失败');
+            }
+
+            return $this->success(
+                ['deleted' => $deleted, 'errors' => $errors],
+                $errors !== [] ? "部分删除成功（{$deleted} 个，" . count($errors) . ' 个失败）' : '删除成功'
+            );
         }
-        
-        // 不能删除自己
-        $operatorId = $this->getOperatorId($request);
+
+        // 单个删除
         if ($id === self::SYSTEM_PROTECTED_USER_ID) {
             return $this->fail('系统内置用户不允许删除');
         }
@@ -258,13 +291,13 @@ class UserController extends BaseController
         }
 
         try {
-            $this->userService->delete($id);
+            $this->userService->delete($id, $operatorId);
             return $this->success([], '删除成功');
         } catch (\Throwable $e) {
             error_log("[UserController::delete] 用户删除失败 user_id={$id} error={$e->getMessage()} file={$e->getFile()}:{$e->getLine()}");
 
             error_log("[UserController::delete] trace: {$e->getTraceAsString()}");
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -282,6 +315,11 @@ class UserController extends BaseController
         $id = (int)$request->attributes->get('id');
         $status = (int)$this->input('status', 1);
 
+        // 状态取值校验：0=禁用 1=启用（防写入 2/3 等非法状态）
+        if (!in_array($status, [0, 1], true)) {
+            return $this->fail('非法的状态值');
+        }
+
         // 不能禁用自己
         $operatorId = $this->getOperatorId($request);
         if ($id === self::SYSTEM_PROTECTED_USER_ID) {
@@ -291,7 +329,7 @@ class UserController extends BaseController
             return $this->fail('不能禁用自己');
         }
 
-        $result = $this->userService->updateStatus($id, $status);
+        $result = $this->userService->updateStatus($id, $status, $this->getOperatorId($request));
 
         return $result
             ? $this->success([], '状态更新成功')
@@ -310,16 +348,28 @@ class UserController extends BaseController
     public function resetPassword(Request $request): BaseJsonResponse
     {
         $id = (int)$request->attributes->get('id');
-        $password = $this->input('password', '123456');
+
+        // 弱默认密码 '123456' 已移除：未指定密码时生成随机临时密码，
+        // 并在响应中一次性返回给管理员下发
+        $password = trim((string)$this->input('password', ''));
+        $generated = false;
+        if ($password === '') {
+            $password = bin2hex(random_bytes(6)); // 12位随机密码
+            $generated = true;
+        }
+
+        if ($id === self::SYSTEM_PROTECTED_USER_ID) {
+            return $this->fail('系统内置用户不允许重置密码');
+        }
 
         if (strlen($password) < 6) {
             return $this->fail('密码长度不能少于6位');
         }
 
-        $result = $this->userService->resetPassword($id, $password);
+        $result = $this->userService->resetPassword($id, $password, $this->getOperatorId($request));
 
         return $result
-            ? $this->success([], '密码重置成功')
+            ? $this->success($generated ? ['password' => $password] : [], '密码重置成功')
             : $this->fail('密码重置失败');
     }
 
@@ -335,22 +385,25 @@ class UserController extends BaseController
     public function changePassword(Request $request): BaseJsonResponse
     {
         $id = (int)$request->attributes->get('id');
-        $password = $this->input('password', '', true, $request);
+        // filter=false：input 默认 htmlspecialchars 转义会改写含特殊字符的密码
+        $password = $this->input('password', '', false, $request);
 
-        error_log("[UserController::changePassword] password=" . password_hash($password, PASSWORD_BCRYPT));
+        if ($id === self::SYSTEM_PROTECTED_USER_ID) {
+            return $this->fail('系统内置用户不允许修改密码');
+        }
 
         if (strlen($password) < 6) {
             return $this->fail('密码长度不能少于6位');
         }
 
         try {
-            $this->userService->resetPassword($id, $password);
+            $this->userService->resetPassword($id, $password, $this->getOperatorId($request));
             return $this->success([], '修改密码成功');
         } catch (\Exception $e) {
             //error_log("[UserController::changePassword] error={$e->getMessage()} file={$e->getFile()}:{$e->getLine()}");
 
             //error_log("[UserController::changePassword] trace: {$e->getTraceAsString()}");
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -371,7 +424,7 @@ class UserController extends BaseController
             $this->userService->clearCache($id);
             return $this->success([], '缓存清理成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -424,7 +477,7 @@ class UserController extends BaseController
             $this->userService->saveUserMenus($id, $menuIds, $operator);
             return $this->success([], '分配菜单成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -447,10 +500,10 @@ class UserController extends BaseController
         }
 
         try {
-            $this->userService->setHomePage($id, $dashboard);
+            $this->userService->setHomePage($id, $dashboard, $this->getOperatorId($request));
             return $this->success([], '设置成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 

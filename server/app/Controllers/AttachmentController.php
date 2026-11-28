@@ -88,7 +88,7 @@ class AttachmentController extends BaseController
             $result = $this->attachmentService->upload($file, $categoryId, $operator, 'image');
             return $this->success($result, '上传成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -114,7 +114,7 @@ class AttachmentController extends BaseController
             $this->attachmentService->updateName($id, $originName, $operator);
             return $this->success([], '更新成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -122,7 +122,7 @@ class AttachmentController extends BaseController
      * 删除附件（单条）
      */
     #[Route(path: '/api/system/attachment/delete/{id}', methods: ['DELETE'], name: 'attachment.delete')]
-    #[Auth(required: true)]
+    #[Auth(required: true, roles: ['admin', 'super_admin'])]
     #[Permission('core:attachment:edit')]
     public function delete(Request $request): BaseJsonResponse
     {
@@ -132,7 +132,7 @@ class AttachmentController extends BaseController
             $this->attachmentService->delete($id);
             return $this->success([], '删除成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -140,7 +140,7 @@ class AttachmentController extends BaseController
      * 批量删除附件
      */
     #[Route(path: '/api/system/attachment/batchDelete', methods: ['DELETE'], name: 'attachment.batchDelete')]
-    #[Auth(required: true)]
+    #[Auth(required: true, roles: ['admin', 'super_admin'])]
     #[Permission('core:attachment:edit')]
     public function batchDelete(Request $request): BaseJsonResponse
     {
@@ -153,7 +153,7 @@ class AttachmentController extends BaseController
             $count = $this->attachmentService->batchDelete($ids);
             return $this->success(['count' => $count], '删除成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -183,7 +183,7 @@ class AttachmentController extends BaseController
             $count = $this->attachmentService->moveToCategory($ids, $categoryId, $operator);
             return $this->success(['count' => $count], '移动成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -204,12 +204,15 @@ class AttachmentController extends BaseController
 
         $filePath = base_path('public/' . $attachment->storage_path . '/' . $attachment->object_name);
 
-        if (!file_exists($filePath)) {
+        // 路径穿越防护：归一化后必须落在 public 目录内（防 storage_path/object_name 异常拼接读任意文件）
+        $publicRoot = realpath(base_path('public'));
+        $realPath = $filePath !== '' && is_file($filePath) ? realpath($filePath) : false;
+        if ($publicRoot === false || $realPath === false || !str_starts_with($realPath, $publicRoot . DIRECTORY_SEPARATOR)) {
             return $this->fail('文件不存在', 404);
         }
 
         return new \Symfony\Component\HttpFoundation\BinaryFileResponse(
-            $filePath,
+            $realPath,
             200,
             ['Content-Disposition' => 'attachment; filename="' . rawurlencode($attachment->origin_name) . '"']
         );
@@ -288,7 +291,7 @@ class AttachmentController extends BaseController
             $category = $this->attachmentService->createCategory($data, $operator);
             return $this->success(['id' => $category->id], '创建成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -317,7 +320,7 @@ class AttachmentController extends BaseController
             $this->attachmentService->updateCategory($id, $data, $operator);
             return $this->success([], '更新成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -335,7 +338,7 @@ class AttachmentController extends BaseController
             $this->attachmentService->deleteCategory($id);
             return $this->success([], '删除成功');
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 

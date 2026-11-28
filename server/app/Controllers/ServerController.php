@@ -52,19 +52,11 @@ class ServerController extends BaseController
         return $this->success($info);
     }
 
-    #[Route(path: '/api/core/server/cache', methods: ['DELETE'], name: 'server.cache.clear')]
-    #[Auth(required: true, roles: ['admin', 'super_admin'])]
-    #[Permission(['core:server:clear'])]
-    public function clearCache(Request $request): BaseJsonResponse
-    {
-        $result = $this->serverMonitorService->clearCache();
-        return $this->success($result);
-    }
-
     // ==================== Redis管理 ====================
 
     #[Route(path: '/api/core/server/redis', methods: ['GET'], name: 'server.redis.info')]
     #[Auth(required: true)]
+    #[Permission('core:server:redis')]
     public function getRedisInfo(Request $request): BaseJsonResponse
     {
         if (!extension_loaded('redis') && !class_exists('\Predis\Client')) {
@@ -77,6 +69,7 @@ class ServerController extends BaseController
 
     #[Route(path: '/api/core/server/redis/browser/level1', methods: ['GET'], name: 'server.redis.browser.level1')]
     #[Auth(required: true)]
+    #[Permission('core:server:redis')]
     public function getRedisBrowserLevel1(Request $request): BaseJsonResponse
     {
         if (!extension_loaded('redis') && !class_exists('\Predis\Client')) {
@@ -91,6 +84,7 @@ class ServerController extends BaseController
 
     #[Route(path: '/api/core/server/redis/browser/level2', methods: ['GET'], name: 'server.redis.browser.level2')]
     #[Auth(required: true)]
+    #[Permission('core:server:redis')]
     public function getRedisBrowserLevel2(Request $request): BaseJsonResponse
     {
         if (!extension_loaded('redis') && !class_exists('\Predis\Client')) {
@@ -109,6 +103,7 @@ class ServerController extends BaseController
 
     #[Route(path: '/api/core/server/redis/browser/level3', methods: ['GET'], name: 'server.redis.browser.level3')]
     #[Auth(required: true)]
+    #[Permission('core:server:redis')]
     public function getRedisBrowserLevel3(Request $request): BaseJsonResponse
     {
         if (!extension_loaded('redis') && !class_exists('\Predis\Client')) {
@@ -127,6 +122,7 @@ class ServerController extends BaseController
 
     #[Route(path: '/api/core/server/redis/browser/key-info', methods: ['GET'], name: 'server.redis.browser.keyInfo')]
     #[Auth(required: true)]
+    #[Permission('core:server:redis')]
     public function getRedisKeyInfo(Request $request): BaseJsonResponse
     {
         if (!extension_loaded('redis') && !class_exists('\Predis\Client')) {
@@ -159,6 +155,12 @@ class ServerController extends BaseController
             return $this->fail('键名或模式不能为空');
         }
 
+        // 禁止裸 * / 仅由通配符组成的批量删除模式（等效 FLUSHALL，误操作不可恢复）
+        $trimmedPattern = trim((string) $pattern);
+        if ($trimmedPattern !== '' && preg_match('/^[\*\?\[\]\s]+$/', $trimmedPattern) === 1) {
+            return $this->fail('禁止全量通配删除，模式必须包含具体业务前缀');
+        }
+
         try {
             if (!empty($pattern)) {
                 // 批量删除
@@ -172,12 +174,13 @@ class ServerController extends BaseController
                     : $this->fail('删除失败');
             }
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
     #[Route(path: '/api/core/server/redis/keys', methods: ['GET'], name: 'server.redis.keys')]
     #[Auth(required: true)]
+    #[Permission('core:server:redis')]
     public function getRedisKeys(Request $request): BaseJsonResponse
     {
         if (!extension_loaded('redis') && !class_exists('\Predis\Client')) {
@@ -185,92 +188,14 @@ class ServerController extends BaseController
         }
 
         $pattern = $request->query->get('pattern', '*');
-        
+
         try {
-            // 使用 SCAN 命令获取键列表（更安全）
-            $keys = [];
-            $cursor = 0;
-            do {
-                $result = $this->redisMonitorService->redis->scan($cursor, ['MATCH' => $pattern, 'COUNT' => 100]);
-                $cursor = $result[0];
-                $keys = array_merge($keys, $result[1]);
-            } while ($cursor != 0);
+            // SCAN 遍历加轮次/总量上限：pattern=* 时全量 SCAN 可被用于拖库/DoS
+            $keys = $this->redisMonitorService->scanKeys((string) $pattern, 1000);
 
             return $this->success(['keys' => $keys, 'total' => count($keys)]);
         } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
-        }
-    }
-
-    #[Route(path: '/api/core/server/redis/value', methods: ['GET'], name: 'server.redis.value')]
-    #[Auth(required: true)]
-    public function getRedisValue(Request $request): BaseJsonResponse
-    {
-        if (!extension_loaded('redis') && !class_exists('\Predis\Client')) {
-            return $this->fail('Redis扩展未安装');
-        }
-
-        $key = $request->query->get('key');
-        if (empty($key)) {
-            return $this->fail('键名不能为空');
-        }
-
-        try {
-            $value = $this->redisMonitorService->redis->get($key);
-            $type = $this->redisMonitorService->redis->type($key);
-            $ttl = $this->redisMonitorService->redis->ttl($key);
-
-            return $this->success([
-                'key' => $key,
-                'value' => $value,
-                'type' => $type,
-                'ttl' => $ttl,
-            ]);
-        } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
-        }
-    }
-
-    #[Route(path: '/api/core/server/redis/key', methods: ['DELETE'], name: 'server.redis.deleteKey')]
-    #[Auth(required: true, roles: ['admin', 'super_admin'])]
-    public function deleteRedisKey(Request $request): BaseJsonResponse
-    {
-        if (!extension_loaded('redis') && !class_exists('\Predis\Client')) {
-            return $this->fail('Redis扩展未安装');
-        }
-
-        $body = $this->parseBody($request);
-        $key = $body['key'] ?? '';
-
-        if (empty($key)) {
-            return $this->fail('键名不能为空');
-        }
-
-        try {
-            $result = $this->redisMonitorService->redis->del($key);
-            return $this->success(['deleted' => $result], '删除成功');
-        } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
-        }
-    }
-
-    #[Route(path: '/api/core/server/redis/clear', methods: ['POST'], name: 'server.redis.clear')]
-    #[Auth(required: true, roles: ['admin', 'super_admin'])]
-    /**
-     */
-    public function clearRedis(Request $request): BaseJsonResponse
-    {
-        if (!extension_loaded('redis') && !class_exists('\Predis\Client')) {
-            return $this->fail('Redis扩展未安装');
-        }
-
-        try {
-            $result = $this->redisMonitorService->flushAll();
-            return $result 
-                ? $this->success([], 'Redis数据库已清空')
-                : $this->fail('清空失败');
-        } catch (\Exception $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 

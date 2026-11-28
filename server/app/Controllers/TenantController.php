@@ -70,7 +70,7 @@ class TenantController extends BaseController
     public function detail(Request $request): BaseJsonResponse
     {
         $id = (int)$request->attributes->get('id');
-        $result = $this->tenantService->getDetail($id);
+        $result = $this->tenantService->getDetail($id, $this->getOperatorId($request));
 
         if (!$result) {
             return $this->fail('租户不存在', 404);
@@ -119,7 +119,7 @@ class TenantController extends BaseController
             $tenant = $this->tenantService->create($data, $this->getOperatorId($request));
             return $this->success(['id' => $tenant->id ?? 0], '创建成功');
         } catch (\Throwable $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -182,7 +182,7 @@ class TenantController extends BaseController
             $this->tenantService->update($id, $data, $this->getOperatorId($request));
             return $this->success([], '更新成功');
         } catch (\Throwable $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -200,10 +200,10 @@ class TenantController extends BaseController
         $id = (int)$request->attributes->get('id');
 
         try {
-            $this->tenantService->delete($id);
+            $this->tenantService->delete($id, $this->getOperatorId($request));
             return $this->success([], '删除成功');
         } catch (\Throwable $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -222,7 +222,7 @@ class TenantController extends BaseController
         $body = $this->getJsonBody($request);
         $status = (int)($body['status'] ?? 1);
 
-        $result = $this->tenantService->updateStatus($id, $status);
+        $result = $this->tenantService->updateStatus($id, $status, $this->getOperatorId($request));
 
         return $result
             ? $this->success([], '状态更新成功')
@@ -249,7 +249,7 @@ class TenantController extends BaseController
             'phone' => $this->input('phone', '', true, $request),
         ];
 
-        $result = $this->tenantService->getTenantUsers($tenantId, $params);
+        $result = $this->tenantService->getTenantUsers($tenantId, $params, $this->getOperatorId($request));
         return $this->success($result);
     }
 
@@ -273,7 +273,7 @@ class TenantController extends BaseController
             'phone' => $this->input('phone', '', true, $request),
         ];
 
-        $result = $this->tenantService->getAvailableUsers($tenantId, $params);
+        $result = $this->tenantService->getAvailableUsers($tenantId, $params, $this->getOperatorId($request));
         return $this->success($result);
     }
 
@@ -300,7 +300,7 @@ class TenantController extends BaseController
             $count = $this->tenantService->addUsers($tenantId, $userIds, $this->getOperatorId($request));
             return $this->success(['count' => $count], '添加成功');
         } catch (\Throwable $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -319,12 +319,12 @@ class TenantController extends BaseController
         $userId = (int)$request->attributes->get('userId');
 
         try {
-            $result = $this->tenantService->removeUser($tenantId, $userId);
+            $result = $this->tenantService->removeUser($tenantId, $userId, $this->getOperatorId($request));
             return $result
                 ? $this->success([], '移除成功')
                 : $this->fail('移除失败');
         } catch (\Throwable $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -345,12 +345,12 @@ class TenantController extends BaseController
         $isSuper = (int)($body['is_super'] ?? 0);
 
         try {
-            $result = $this->tenantService->setTenantAdmin($tenantId, $userId, $isSuper);
+            $result = $this->tenantService->setTenantAdmin($tenantId, $userId, $isSuper, $this->getOperatorId($request));
             return $result
                 ? $this->success([], $isSuper === 1 ? '设为租户管理员成功' : '取消租户管理员成功')
                 : $this->fail('操作失败');
         } catch (\Throwable $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -371,12 +371,12 @@ class TenantController extends BaseController
         $isDefault = (int)($body['is_default'] ?? 1);
 
         try {
-            $result = $this->tenantService->setDefaultTenant($tenantId, $userId, $isDefault);
+            $result = $this->tenantService->setDefaultTenant($tenantId, $userId, $isDefault, $this->getOperatorId($request));
             return $result
                 ? $this->success([], $isDefault === 1 ? '设为默认租户成功' : '取消默认租户成功')
                 : $this->fail('操作失败');
         } catch (\Throwable $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 

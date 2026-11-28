@@ -42,7 +42,7 @@ class PluginController extends BaseController
         try {
             return $this->success($this->pluginService->getDetail($name));
         } catch (\Throwable $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -140,7 +140,7 @@ class PluginController extends BaseController
             $config = $this->pluginService->getConfig($name);
             return $this->success($config);
         } catch (\Throwable $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 
@@ -177,7 +177,7 @@ class PluginController extends BaseController
             $data = $this->pluginService->doctor($name === '' ? null : $name);
             return $this->success($data);
         } catch (\Throwable $e) {
-            return $this->fail($e->getMessage());
+            return $this->failFromException($e);
         }
     }
 }
