@@ -33,14 +33,18 @@ class ContextInitMiddleware implements MiddlewareInterface
             return $next($request);
         } finally {
             // 🔥 请求结束后清理（Workerman/Swoole 常驻进程必须清理）
-            // 1. 从 RequestStack 中弹出当前请求
-            $this->requestStack->pop();
-
-            // 2. 清理 TenantContext 租户上下文
+            // 顺序要点：必须先清理上下文再 pop。
+            // TenantContext::clear() 基于 getCurrentRequest() 定位当前请求，
+            // 若先 pop，clear 会落在父请求或 null 上，当前请求的租户属性
+            // 将残留到下一请求（常驻内存串扰）。
+            // 1. 清理 TenantContext 租户上下文（此时当前请求仍在栈顶）
             TenantContext::clear();
 
-            // 3. 清理 ContextBag
+            // 2. 清理 ContextBag
             ContextBag::clear();
+
+            // 3. 从 RequestStack 中弹出当前请求
+            $this->requestStack->pop();
         }
     }
 }

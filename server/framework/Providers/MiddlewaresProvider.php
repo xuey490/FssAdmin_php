@@ -92,12 +92,13 @@ final class MiddlewaresProvider implements ServiceProviderInterface
             ->args(['%kernel.project_dir%/config/iplist.php'])
             ->public();
 
-        // XSS过滤
+        // XSS过滤（富文本白名单来自 config/middleware.php 的 xss 节；
+        // 传入白名单后启用 HTMLPurifier，为空则降级全量 strip_tags）
         $services->set(XssFilterMiddleware::class)
             ->args([
-                '$enabled'      => true,
-                '$allowedHtml'  => [], // ['b', 'i', 'u', 'a', 'p', 'br', 'strong', 'em'], 按需调整
-				//'$enableSqlInjectionProtection' => true, //
+                '$enabled'      => (bool) ($middlewareConfig['xss']['enabled'] ?? true),
+                '$allowedHtml'  => $middlewareConfig['xss']['allowed_html'] ?? [],
+                '$allowedCss'   => $middlewareConfig['xss']['allowed_css'] ?? [],
             ])
             ->autowire()
             ->public();
@@ -117,11 +118,15 @@ final class MiddlewaresProvider implements ServiceProviderInterface
 
         // 动态注册：CSRF 保护中间件 use Framework\Security\CsrfTokenManager;
         // Session 必须已注册（确保你的框架已启动 session）
+        // non-shared：持有按请求解析的 'session' 引用（Workerman 常驻进程下
+        // shared 会导致首个请求的 Session 实例与令牌状态被永久持有）
         $services->set(CsrfTokenManager::class)
             ->args([
-                new Reference('session'), // 假设你已注册 'session' 服务
+                new Reference('session'),
                 'csrf_token',
-            ])->public();
+            ])
+            ->share(false)
+            ->public();
 
         if ($middlewareConfig['csrf_protection']['enabled']) {
             $services->set(CsrfProtectionMiddleware::class)

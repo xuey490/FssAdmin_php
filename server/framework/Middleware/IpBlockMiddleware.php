@@ -84,7 +84,12 @@ class IpBlockMiddleware implements MiddlewareInterface
                 }
             } else {
                 // 精确 IP 匹配（支持 IPv4 和 IPv6）
-                if (strtolower($ip) === strtolower($entry)) {
+                // IPv6 等价地址存在多种文本形式（如 2001:0db8::1 与 2001:db8::1），
+                // 字符串比较会漏配，统一转二进制后比较
+                if (filter_var($ip, FILTER_VALIDATE_IP) !== false
+                    && filter_var($entry, FILTER_VALIDATE_IP) !== false
+                    && @inet_pton($ip) === @inet_pton($entry)
+                ) {
                     return true;
                 }
             }
@@ -105,6 +110,12 @@ class IpBlockMiddleware implements MiddlewareInterface
         [$subnet, $mask] = explode('/', $cidr, 2);
 
         if (! filter_var($subnet, FILTER_VALIDATE_IP)) {
+            return false;
+        }
+
+        // mask 必须是纯数字：非数字经 (int) 截断为 0 会语义化成 /0 匹配全部 IP，
+        // 配置笔误将被静默放大为放行面
+        if (!ctype_digit($mask)) {
             return false;
         }
 
@@ -195,13 +206,20 @@ class IpBlockMiddleware implements MiddlewareInterface
         $message  = '访问被拒绝：' . $reason;
         $clientIp = $request->getClientIp() ?: '未知';
 
+        // 客户端 IP 可能来自可伪造的转发头（X-Forwarded-For 等），
+        // 回显前必须做 HTML 转义 + IP 格式校验，防反射型 XSS
+        $safeClientIp = filter_var($clientIp, FILTER_VALIDATE_IP) !== false
+            ? htmlspecialchars($clientIp, ENT_QUOTES, 'UTF-8')
+            : '未知';
+        $safeMessage = htmlspecialchars($message, ENT_QUOTES, 'UTF-8');
+
         if ($request->isXmlHttpRequest()
             || strpos($request->headers->get('Accept', ''), 'application/json') !== false) {
             return new JsonResponse([
                 'success'   => false,
                 'error'     => 'forbidden',
                 'message'   => $message,
-                'client_ip' => $clientIp,
+                'client_ip' => $safeClientIp === '未知' ? '未知' : (string) $clientIp,
             ], 403);
         }
 
@@ -222,8 +240,8 @@ class IpBlockMiddleware implements MiddlewareInterface
 <body>
     <div class="box">
         <h1>🔒 访问被拒绝</h1>
-        <p>{$message}</p>
-        <div class="ip">您的 IP：{$clientIp}</div>
+        <p>{$safeMessage}</p>
+        <div class="ip">您的 IP：{$safeClientIp}</div>
     </div>
 </body>
 </html>

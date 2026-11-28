@@ -109,8 +109,11 @@ class CsrfTokenGenerateMiddleware
          * - Cookie 与 Session Token 不一致
          */
         $cookieToken = $request->cookies->get($this->cookieName);
-		
-		$request->headers->set('X-CSRF-TOKEN' , $token);
+
+        // 注意：此处不得把 Session token 注入 $request->headers（原实现有该行，已移除）。
+        // 该行位于 $next() 之后虽不影响本次校验，但会把服务端 token 泄漏进请求对象，
+        // 任何在响应阶段读取该 header 的后续逻辑都会拿到「服务端自身」的 token，
+        // 造成 CSRF 校验形同虚设的隐患。Token 仅通过 Cookie 通道下发给前端。
 
         if ($cookieToken !== $token) {
             $response->headers->setCookie(

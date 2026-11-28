@@ -25,7 +25,8 @@ class TestEnvWriteGuardMiddleware
             return $next($request);
         }
 
-        return BaseJsonResponse::fail('测试环境已禁止写操作', 403);
+        // 注意 fail(msg, code) 的第二个参数是 data 而非状态码，这里必须用 error()
+        return BaseJsonResponse::error('测试环境已禁止写操作', 403);
     }
 
     /**
@@ -46,7 +47,8 @@ class TestEnvWriteGuardMiddleware
         $currentEnv = (string) (env('APP_ENV') ?: 'local');
         $onlyEnvs = $cfg['only_envs'] ?? ['test', 'testing'];
         if (!in_array($currentEnv, $onlyEnvs, true)) {
-            //return false;
+            // 仅限测试环境生效（原 return false 被注释会导致生产也被拦截）
+            return false;
         }
 
         $blockMethods = array_map('strtoupper', $cfg['block_methods'] ?? ['POST', 'PUT', 'PATCH', 'DELETE']);

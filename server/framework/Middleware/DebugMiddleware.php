@@ -21,11 +21,22 @@ use Symfony\Component\HttpFoundation\Response;
 
 class DebugMiddleware implements MiddlewareInterface
 {
+    /**
+     * 脱敏键名（dump 输出时打码）：凭证与敏感字段不得进入调试面板
+     */
+    private const MASKED_KEYS = [
+        'password', 'old_password', 'new_password', 'confirm_password',
+        'token', 'access_token', 'refresh_token', 'authorization',
+        'cookie', 'api_key', 'secret', 'captcha_code',
+    ];
+
     /** @var bool 是否启用调试输出 */
     protected bool $debug;
 
-    public function __construct(bool $debug = true)
+    public function __construct(bool $debug = false)
     {
+        // 默认关闭：容器装配需显式传 config('middleware.debug.enabled')（env APP_DEBUG）。
+        // 历史默认 true 在生产误装配时会把完整请求头/体（含 token、密码）打进响应。
         $this->debug = $debug;
     }
 
@@ -47,11 +58,18 @@ class DebugMiddleware implements MiddlewareInterface
         
         if ($this->debug) {
             // 检测是否为 Ajax 请求
-            $isAjax = $request->isXmlHttpRequest() || 
+            $isAjax = $request->isXmlHttpRequest() ||
                       str_contains($request->headers->get('Accept', ''), 'application/json');
 
             // 如果是 Ajax 请求，直接返回，不注入调试信息
             if ($isAjax) {
+                return $response;
+            }
+
+            // 流式响应（SSE）/文件响应调用 getContent() 会抛 LogicException，跳过注入
+            if ($response instanceof \Symfony\Component\HttpFoundation\StreamedResponse
+                || $response instanceof \Symfony\Component\HttpFoundation\BinaryFileResponse
+            ) {
                 return $response;
             }
 
@@ -439,30 +457,73 @@ class DebugMiddleware implements MiddlewareInterface
     }
 
     /**
-     * 打印请求信息
+     * 打印请求信息（敏感键脱敏）
      */
     protected function dumpRequest(Request $request): string
     {
         $output = "==================== [REQUEST DEBUG] ====================\n";
         $output .= 'Method: ' . $request->getMethod() . "\n";
         $output .= 'Path:   ' . $request->getPathInfo() . "\n";
-        $output .= 'Client: ' . $request->getClientIp() . "\n";
+        $output .= 'Client: ' . ($request->getClientIp() ?? 'unknown') . "\n";
         $output .= "\n--- Headers ---\n";
         foreach ($request->headers->all() as $key => $values) {
             $output .= sprintf("%s: %s\n", $key, implode(', ', $values));
         }
         $output .= "\n--- Query Params ---\n";
-        $output .= $request->query->all() ? print_r($request->query->all(), true) : "(none)\n";
+        $output .= $request->query->all() ? $this->maskSensitive($request->query->all()) : "(none)\n";
         $output .= "\n--- POST Body ---\n";
         if ($request->request->all()) {
-            $output .= print_r($request->request->all(), true);
+            $output .= $this->maskSensitive($request->request->all());
         } elseif ($raw = $request->getContent()) {
-            $output .= $raw . "\n";
+            // 原始 body 中的 password/token 等已由 XssFilter 跳过清洗，必须脱敏后再输出
+            $output .= $this->maskRawBody((string) $raw) . "\n";
         } else {
             $output .= "(empty)\n";
         }
         $output .= "==========================================================\n\n";
         return $output;
+    }
+
+    /**
+     * 对数组中敏感键打码后格式化输出
+     *
+     * @param array<mixed> $data 原始数据
+     * @return string 打码后的 print_r 输出
+     */
+    protected function maskSensitive(array $data): string
+    {
+        foreach ($data as $key => $value) {
+            if (is_string($key) && in_array(strtolower($key), self::MASKED_KEYS, true)) {
+                $data[$key] = '***MASKED***';
+            }
+        }
+
+        return print_r($data, true);
+    }
+
+    /**
+     * 对原始请求体中的敏感键值打码（粗粒度：命中键名即打码）
+     *
+     * @param string $raw 原始请求体
+     * @return string 打码后的内容
+     */
+    protected function maskRawBody(string $raw): string
+    {
+        foreach (self::MASKED_KEYS as $key) {
+            // JSON 形式: "password":"..." / 表单形式: password=...
+            $raw = preg_replace(
+                '/("' . preg_quote($key, '/') . '"\s*:\s*")[^"]*(")/i',
+                '$1***MASKED***$2',
+                $raw
+            );
+            $raw = preg_replace(
+                '/(' . preg_quote($key, '/') . '=)[^&\s]*/i',
+                '$1***MASKED***',
+                $raw
+            );
+        }
+
+        return $raw;
     }
 
     /**

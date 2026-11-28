@@ -29,9 +29,14 @@ class CookieConsentMiddleware implements MiddlewareInterface
         // 2. 核心修复：确保 response 是 Response 对象
         // 并且 Content-Type 必须包含 text/html (兼容 'text/html; charset=UTF-8')
         $contentType = $response->headers->get('Content-Type', 'text/html');
-        
+
         // 【错误修复点】：原代码逻辑是 "如果是 HTML 则跳过"，这里改为 "如果不是 HTML 则跳过"
-        if (! $response instanceof Response || strpos($contentType, 'text/html') === false) {
+        // 流式响应（SSE）/文件响应调用 getContent() 会抛 LogicException 导致 500，必须跳过
+        if (! $response instanceof Response
+            || $response instanceof \Symfony\Component\HttpFoundation\StreamedResponse
+            || $response instanceof \Symfony\Component\HttpFoundation\BinaryFileResponse
+            || strpos($contentType, 'text/html') === false
+        ) {
             return $response;
         }
 
