@@ -565,20 +565,26 @@ class RedisMonitorService extends BaseService
         try {
             // 使用 SCAN 游标遍历替代 KEYS：KEYS 是 O(N) 阻塞命令，大库下会阻塞 Redis
             $isNativeRedis = $this->redis instanceof \Redis;
+            $batchSize = max(1, min($count, 500));
 
             $allKeys = [];
-            $cursor = 0;
+            // 原生 phpredis 的 scan() 要求首个游标为 null：传 0 会被判为
+            // 「迭代已结束」并直接返回 false，导致扫描结果恒为空
+            // （缓存管理页因此显示"暂无数据"，按模式删除也删不掉任何键）
+            $cursor = $isNativeRedis ? null : 0;
             do {
                 if ($isNativeRedis) {
                     // 原生 phpredis 扩展：scan(&$iterator, ?string $pattern, int $count)
-                    $keys = $this->redis->scan($cursor, $pattern, min($count, 500));
+                    $keys = $this->redis->scan($cursor, $pattern, $batchSize);
                     if ($keys === false) {
                         break;
                     }
                     $batch = is_array($keys) ? $keys : [];
+                    // 防御：游标未被回写时归一为 0，避免 null !== 0 造成死循环
+                    $cursor = is_int($cursor) ? $cursor : 0;
                 } else {
                     // Predis：scan(int $cursor, array $options) → [cursor, [keys]]
-                    $result = $this->redis->scan($cursor, ['MATCH' => $pattern, 'COUNT' => min($count, 500)]);
+                    $result = $this->redis->scan($cursor, ['MATCH' => $pattern, 'COUNT' => $batchSize]);
                     if (!is_array($result)) {
                         break;
                     }

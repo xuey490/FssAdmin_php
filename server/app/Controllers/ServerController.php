@@ -69,7 +69,10 @@ class ServerController extends BaseController
 
     #[Route(path: '/api/core/server/redis/browser/level1', methods: ['GET'], name: 'server.redis.browser.level1')]
     #[Auth(required: true)]
-    #[Permission('core:server:redis')]
+    // 注意：这组 browser 接口是「缓存管理」页（菜单 slug 为空）专用的数据源，
+    // 不能套用 core:server:redis —— 那是「Redis监控」菜单的权限标识，
+    // 只授了缓存管理菜单的角色会被判 403 导致页面空白。
+    // 若需收紧权限，应为「缓存管理」单独建 slug 并同步授权，不能复用。
     public function getRedisBrowserLevel1(Request $request): BaseJsonResponse
     {
         if (!extension_loaded('redis') && !class_exists('\Predis\Client')) {
@@ -84,7 +87,6 @@ class ServerController extends BaseController
 
     #[Route(path: '/api/core/server/redis/browser/level2', methods: ['GET'], name: 'server.redis.browser.level2')]
     #[Auth(required: true)]
-    #[Permission('core:server:redis')]
     public function getRedisBrowserLevel2(Request $request): BaseJsonResponse
     {
         if (!extension_loaded('redis') && !class_exists('\Predis\Client')) {
@@ -103,7 +105,6 @@ class ServerController extends BaseController
 
     #[Route(path: '/api/core/server/redis/browser/level3', methods: ['GET'], name: 'server.redis.browser.level3')]
     #[Auth(required: true)]
-    #[Permission('core:server:redis')]
     public function getRedisBrowserLevel3(Request $request): BaseJsonResponse
     {
         if (!extension_loaded('redis') && !class_exists('\Predis\Client')) {
@@ -122,7 +123,6 @@ class ServerController extends BaseController
 
     #[Route(path: '/api/core/server/redis/browser/key-info', methods: ['GET'], name: 'server.redis.browser.keyInfo')]
     #[Auth(required: true)]
-    #[Permission('core:server:redis')]
     public function getRedisKeyInfo(Request $request): BaseJsonResponse
     {
         if (!extension_loaded('redis') && !class_exists('\Predis\Client')) {

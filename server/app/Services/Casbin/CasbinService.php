@@ -634,7 +634,9 @@ EOT;
         // 检测 Redis 客户端类型：原生 phpredis 扩展 vs Predis
         $isNativeRedis = $redis instanceof \Redis;
 
-        $cursor = 0;
+        // 原生 phpredis 的 scan() 要求首个游标为 null：传 0 会被判为
+        // 「迭代已结束」并直接返回 false，导致按模式清理实际什么都没删
+        $cursor = $isNativeRedis ? null : 0;
         do {
             if ($isNativeRedis) {
                 // 原生 phpredis 扩展：scan(&$iterator, ?string $pattern, int $count)
@@ -643,6 +645,8 @@ EOT;
                 if ($keys === false || $keys === []) {
                     break;
                 }
+                // 防御：游标未被回写时归一为 0，避免 null !== 0 造成死循环
+                $cursor = is_int($cursor) ? $cursor : 0;
             } else {
                 // Predis：scan(int $cursor, array $options) → [cursor, [keys]]
                 $result = $redis->scan($cursor, ['MATCH' => $pattern, 'COUNT' => 100]);
