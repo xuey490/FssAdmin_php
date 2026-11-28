@@ -25,10 +25,10 @@ return [
             //'host'             => '127.0.0.1',
             // 数据库名
             'database'           => 'fssoa',
-            // 用户名
-            'username'           => 'root',
-            // 密码
-            'password'           => 'root',
+            // 用户名（经 env 注入，禁止在代码库中硬编码生产凭据）
+            'username'           => env('DB_USERNAME', 'root'),
+            // 密码（经 env 注入）
+            'password'           => env('DB_PASSWORD', 'root'),
             // 端口
             'hostport'           => '3306',
             // 数据库表前缀
@@ -37,8 +37,8 @@ return [
             'params'             => [],
             // 数据库编码默认采用utf8mb4
             'charset'            => 'utf8mb4',
-            // 数据库调试模式
-            'debug'              => true,
+            // 数据库调试模式（生产必须关闭：会泄漏 SQL 与结构）
+            'debug'              => env('DB_DEBUG', false),
             // 数据库部署方式:0 集中式(单一服务器),1 分布式(主从服务器)
             'deploy'             => 0,
             // 数据库读写是否分离 主从式有效
@@ -51,8 +51,8 @@ return [
             'fields_strict'      => true,
             // 是否需要断线重连
             'break_reconnect'    => false,
-            // 监听SQL
-            'trigger_sql'        => true,
+            // 监听SQL（生产必须关闭：SQL 日志含参数明文）
+            'trigger_sql'        => env('DB_TRIGGER_SQL', false),
             // 开启字段缓存
             'fields_cache'       => false,
         ],

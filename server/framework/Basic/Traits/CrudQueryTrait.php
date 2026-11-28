@@ -66,11 +66,22 @@ trait CrudQueryTrait
         $model = $this->service->getModel();
         $allow = $model->getFields();
 
-        // 排序处理
+        // 兼容两种 getFields 返回格式：
+        // BaseLaORMModel 返回字段名列表，BaseTpORMModel 返回 [字段名 => 类型] 映射。
+        // 直接 in_array 会把 TP 映射的"值(类型)"当字段名比较，导致排序/字段白名单全部失效。
+        if ($allow !== [] && !array_is_list($allow)) {
+            $allow = array_keys($allow);
+        }
+
+        // 排序处理（排序方向仅允许 asc/desc，防止用户输入注入 orderRaw）
         $order        = '';
         [$col, $rank] = array_pad(explode(' ', $sort), 2, 'desc');
-        if (in_array($col, $allow)) {
-            $order = "$col $rank";
+        $rank         = strtolower(trim((string) $rank));
+        if (! in_array($rank, ['asc', 'desc'], true)) {
+            $rank = 'desc';
+        }
+        if ($col !== '' && in_array($col, $allow, true)) {
+            $order = $col . ' ' . $rank;
         }
 
         // 字段验证

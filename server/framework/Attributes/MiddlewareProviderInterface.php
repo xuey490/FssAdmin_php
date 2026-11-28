@@ -27,7 +27,6 @@ namespace Framework\Attributes;
  * - Cache：缓存中间件
  * - Log：日志中间件
  * - Role：角色权限中间件
- * - UserAction：用户行为记录中间件
  * - Validate：参数验证中间件
  * - Middlewares：通用中间件容器
  *

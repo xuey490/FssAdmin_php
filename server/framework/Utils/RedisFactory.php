@@ -236,13 +236,25 @@ class RedisFactory
     /**
      * 事务封装.
      * @return array<mixed>
- */
+     */
     public static function transaction(callable $callback): array
     {
         return self::exec(function (\Redis $r) use ($callback) {
             $r->multi();
-            $callback($r);
-            return $r->exec();
+            try {
+                $callback($r);
+            } catch (\Throwable $e) {
+                // 回调异常必须 discard，否则 MULTI 队列残留会污染连接上的后续命令
+                try {
+                    $r->discard();
+                } catch (\Throwable) {
+                    // 连接已不可用时忽略
+                }
+                throw $e;
+            }
+
+            $result = $r->exec();
+            return is_array($result) ? $result : [];
         });
     }
 

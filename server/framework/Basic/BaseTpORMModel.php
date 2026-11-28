@@ -514,15 +514,21 @@ class BaseTpORMModel extends TpModel
      */
     public function scopeJoinTenant($query, string $joinTable, string $alias, string $condition, string $type = 'LEFT')
     {
-        $tenantId = function_exists('getCurrentTenantId') ? \getCurrentTenantId() : null;
+        // 统一从 TenantContext 获取租户ID，避免依赖全局函数硬编码值
+        $tenantId = self::getCurrentTenantId();
 
-        // 只有当存在租户ID时，才追加限制
-        if ($tenantId) {
-            $condition .= " AND {$alias}.tenant_id = {$tenantId}";
+        // 只有当存在租户ID时，才追加限制；强制整数化后拼接，杜绝注入
+        if ($tenantId !== null && $tenantId !== '' && (int) $tenantId > 0) {
+            $condition .= sprintf(' AND %s.tenant_id = %d', $alias, (int) $tenantId);
         }
 
+        // JOIN 类型白名单校验
+        $allowedTypes = ['LEFT', 'INNER', 'RIGHT', 'FULL'];
+        $upperType = strtoupper($type);
+        $safeType = in_array($upperType, $allowedTypes, true) ? $upperType : 'LEFT';
+
         // 执行原生 join
-        $query->join("{$joinTable} {$alias}", $condition, $type);
+        $query->join("{$joinTable} {$alias}", $condition, $safeType);
     }
 
     /**
@@ -553,11 +559,16 @@ class BaseTpORMModel extends TpModel
     /**
      * 获取当前用户ID
      *
-     * @return mixed 用户ID
+     * 统一从 TenantContext（Request 属性）获取，避免依赖全局函数硬编码值。
+     *
+     * @return int|null 用户ID
      */
-    protected static function getCurrentUser()
+    protected static function getCurrentUser(): ?int
     {
-        return function_exists('getCurrentUser') ? getCurrentUser() : null;
+        if (class_exists(TenantContext::class)) {
+            return TenantContext::getUserId();
+        }
+        return null;
     }
 
     /**
@@ -598,7 +609,10 @@ class BaseTpORMModel extends TpModel
     protected static function generateSnowflakeID(): int
     {
         if (self::$snowflake === null) {
-            $workerId = 1;
+            // workerId 按进程 PID 派生（0-31），避免常驻多进程共用固定
+            // workerId/datacenterId 导致跨进程生成重复 ID
+            $pid = getmypid();
+            $workerId = ($pid !== false && $pid > 0) ? $pid % 32 : 1;
             $datacenterId = 1;
             self::$snowflake = new Snowflake($workerId, $datacenterId);
         }

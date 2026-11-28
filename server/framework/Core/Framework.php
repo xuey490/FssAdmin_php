@@ -20,6 +20,7 @@ use Framework\Basic\BaseJsonResponse;
 use Framework\Container\Container;
 use Framework\Middleware\MiddlewareDispatcher;
 use Framework\Plugin\PluginManager;
+use Framework\Plugin\PluginCacheManager;
 use Psr\Log\LoggerInterface;
 use Psr\SimpleCache\CacheInterface;
 use RuntimeException;
@@ -444,18 +445,19 @@ final class Framework
         }
 
         // 生产环境且缓存存在时，直接加载缓存
+        // 统一走 PluginCacheManager 的 HMAC 签名通道：原实现直接 unserialize
+        // 无完整性校验，storage 目录被污染即构成 POP 链 RCE；
+        // 且与 PluginCacheManager 双写同一缓存文件，格式必须一致
         if ($isProduction && file_exists(self::ROUTE_CACHE_FILE)) {
-            $serializedRoutes = file_get_contents(self::ROUTE_CACHE_FILE);
-            if ($serializedRoutes !== false) {
-                $routes = unserialize($serializedRoutes);
-                if ($routes instanceof RouteCollection) {
-                    $this->logger?->info('Loaded routes from cache');
-                    return $routes;
-                }
-
-                $this->logger?->warning('Route cache is invalid, regenerating');
-                unlink(self::ROUTE_CACHE_FILE);
+            $cacheManager = new PluginCacheManager();
+            $routes = $cacheManager->getCachedRoutes();
+            if ($routes instanceof RouteCollection) {
+                $this->logger?->info('Loaded routes from cache');
+                return $routes;
             }
+
+            $this->logger?->warning('Route cache is invalid, regenerating');
+            unlink(self::ROUTE_CACHE_FILE);
         }
 
         // 1. 加载手动路由
@@ -633,13 +635,14 @@ final class Framework
     }
 
     /**
-     * 缓存路由集合（添加序列化错误处理）.
+     * 缓存路由集合（统一走 PluginCacheManager：HMAC 签名防篡改 + 原子性由调用方保证）.
      */
     private function cacheRoutes(RouteCollection $routes): void
     {
-        $serialized = serialize($routes);
-        file_put_contents(self::ROUTE_CACHE_FILE, $serialized);
-        chmod(self::ROUTE_CACHE_FILE, 0644); // 缓存文件权限只读
+        $cacheManager = new PluginCacheManager();
+        if ($cacheManager->cacheRoutes($routes)) {
+            chmod(self::ROUTE_CACHE_FILE, 0644); // 缓存文件权限只读
+        }
     }
 
     /**
@@ -832,6 +835,30 @@ final class Framework
      */
     private function handleException(Throwable $e): Response
     {
+        // 异常可观测性：进入渲染前先上报日志（原实现零日志，生产异常无痕迹）
+        try {
+            if ($this->container->has('log')) {
+                /** @var \Psr\Log\LoggerInterface $logger */
+                $logger = $this->container->get('log');
+                $logger->error('[Framework] Uncaught exception rendered', [
+                    'class'   => get_class($e),
+                    'message' => $e->getMessage(),
+                    'file'    => $e->getFile() . ':' . $e->getLine(),
+                    'uri'     => $this->request?->getRequestUri(),
+                ]);
+            } else {
+                $this->logError(sprintf(
+                    '[Framework] Uncaught exception: %s: %s in %s:%d',
+                    get_class($e),
+                    $e->getMessage(),
+                    $e->getFile(),
+                    $e->getLine()
+                ));
+            }
+        } catch (Throwable $logFail) {
+            // 日志通道故障不影响异常响应
+        }
+
         $statusCode = Response::HTTP_INTERNAL_SERVER_ERROR;
 
         if ($e instanceof HttpExceptionInterface) {

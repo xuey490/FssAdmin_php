@@ -223,9 +223,44 @@ class QueryConditionBuilder
         }
 
         if (!empty($criteria['havingRaw'])) {
-            $this->query->havingRaw($criteria['havingRaw']);
+            // 必须携带绑定参数，禁止裸字符串拼接（同 raw 通道）
+            [$sql, $bindings] = $this->parseRawWithBindings($criteria['havingRaw']);
+            $this->query->havingRaw($sql, $bindings);
             unset($criteria['havingRaw']);
         }
+    }
+
+    /**
+     * 解析原生 SQL 通道的 [sql, bindings] 结构
+     *
+     * 支持两种形式：
+     * - ['SQL...', [绑定...]]
+     * - ['sql' => 'SQL...', 'bindings' => [绑定...]]
+     * 传入裸字符串（无绑定）直接拒绝，防止把请求输入拼进 SQL。
+     *
+     * @param mixed $value 原始配置值
+     * @return array{0: string, 1: array<int, mixed>}
+     * @throws \InvalidArgumentException 结构非法时抛出
+     */
+    protected function parseRawWithBindings($value): array
+    {
+        if (is_array($value) && array_key_exists('sql', $value) && array_key_exists('bindings', $value)) {
+            $sql = (string) $value['sql'];
+            $bindings = is_array($value['bindings']) ? $value['bindings'] : [];
+        } elseif (is_array($value) && count($value) === 2 && is_string($value[0] ?? null) && is_array($value[1] ?? null)) {
+            $sql = (string) $value[0];
+            $bindings = $value[1];
+        } else {
+            throw new \InvalidArgumentException(
+                'raw/havingRaw 条件必须以 [sql, bindings] 或 [sql=>..., bindings=>...] 形式提供，禁止裸字符串拼接'
+            );
+        }
+
+        if ($sql === '') {
+            throw new \InvalidArgumentException('raw/havingRaw 条件的 SQL 不能为空');
+        }
+
+        return [$sql, $bindings];
     }
 
     /**
@@ -315,9 +350,11 @@ class QueryConditionBuilder
                 continue;
             }
 
-            // 处理原生SQL
+            // 处理原生SQL（必须携带绑定参数，禁止裸字符串拼接）
+            // 形式: 'raw' => ['AND status = ?', [$status]] 或 'raw' => ['sql' => ..., 'bindings' => [...]]
             if ($field === 'raw') {
-                $this->query->whereRaw($value);
+                [$sql, $bindings] = $this->parseRawWithBindings($value);
+                $this->query->whereRaw($sql, $bindings);
                 continue;
             }
 

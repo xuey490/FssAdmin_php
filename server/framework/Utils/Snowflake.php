@@ -18,7 +18,8 @@ namespace Framework\Utils;
 
 /**
  * 高性能雪花 ID 生成器（优化版）
- * - 使用 hrtime(true) 作为时间源（纳秒级，更稳定）
+ * - 使用墙钟毫秒(microtime)作为时间源，保证跨进程时间基准一致
+ *   （原 hrtime(true) 为进程相对时间，多进程下时间基准不一致易产生重复 ID）
  * - 修复自旋等待导致的 CPU 100% 问题
  * - 所有位移/常量预计算，提高性能
  */
@@ -104,11 +105,11 @@ class Snowflake
     }
 
     /**
-     * 使用 hrtime() 生成更精准的毫秒时间戳
+     * 生成毫秒时间戳（墙钟，跨进程一致）
      */
     private function timeGen(): int
     {
-        return intval(hrtime(true) / 1_000_000);
+        return (int) (microtime(true) * 1000);
     }
 
     /**

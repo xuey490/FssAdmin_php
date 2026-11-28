@@ -70,6 +70,10 @@ class UUIDGenerator
         if ($length < 1) {
             return null; // 长度必须大于0
         }
-        return strtoupper(substr(bin2hex(random_bytes($length / 2)), 0, $length));
+
+        // odd 长度时 ceil 后截断：random_bytes 需要整数参数，奇数长度经 float 传参会 TypeError
+        $bytes = (int) ceil($length / 2);
+
+        return strtoupper(substr(bin2hex(random_bytes($bytes)), 0, (int) $length));
     }
 }

@@ -19,6 +19,7 @@ namespace Framework\Basic;
 use Framework\DI\Injectable;
 use Framework\ORM\Adapter\ORMAdapterFactory;
 use RuntimeException;
+use BadMethodCallException;
 use Throwable;
 use Framework\Database\DatabaseFactory;
 
@@ -77,8 +78,6 @@ abstract class BaseDao
             $mode = config('database.engine', 'thinkORM') ?? env('ORM_DRIVER');
         }
 
-		$db = app('db');
-
         $this->mode = $mode;
 
         // 2. 获取模型类
@@ -117,8 +116,10 @@ abstract class BaseDao
         }
 
         // 检查适配器是否支持该方法
+        // 抛 BadMethodCallException：BaseService.__call 按此类型捕获重包装，
+        // 使"方法不存在"与"调用时异常"在调用方可区分
         if (! method_exists($this->instance, $name)) {
-            throw new RuntimeException(
+            throw new BadMethodCallException(
                 sprintf(
                     "[DAO ERROR] 方法不存在: %s::%s()\nAdapter: %s\nModel: %s",
                     static::class,

@@ -764,8 +764,19 @@ class LaravelORMFactory
             $fields = $model->getFillable();
         }
         foreach ($where as $key => $item) {
+            // 列表式条件（数字索引，形如 [col, op, val]）：
+            // 原实现只检查关联数组键，数字索引键 0/1/2 永远不在字段列表中，
+            // 导致 search 模式下所有非搜索器条件被静默丢弃 → 返回未过滤数据（越权面）
+            if (is_int($key)) {
+                if (is_array($item) && isset($item[0]) && is_string($item[0]) && in_array($item[0], $fields, true)) {
+                    continue; // 首个元素是合法列名，保留
+                }
+                unset($where[$key]);
+                continue;
+            }
+
             // 检查键是否在表字段中
-            if (!in_array($key, $fields)) {
+            if (!in_array($key, $fields, true)) {
                 unset($where[$key]); // 过滤掉不存在的字段
             }
         }
@@ -856,11 +867,22 @@ class LaravelORMFactory
      */
     public function bcInc(mixed $key, string $incField, string $inc, ?string $keyField = null, int $acc = 2): bool
     {
+        // 注入防护：
+        // 1) 字段名必须是合法列名标识符（防 SQL 片段注入）
+        if (!self::isFieldNameSafe($incField) || !self::isFieldNameSafe($keyField ?? 'id')) {
+            throw new \InvalidArgumentException('非法的字段名');
+        }
+        // 2) 增量必须是纯数值（防经 CAST 拼接注入任意 SQL）
+        if (!is_numeric($inc)) {
+            throw new \InvalidArgumentException('增量必须是数值');
+        }
+
         // 获取模型实例
         $model = $this->getModel();
         $query = $model->newQuery();
         $query = $keyField ? $query->where($keyField, $key) : $query->where('id', $key);
-        return $query->update([$incField => DB::raw("COALESCE($incField, 0) + CAST($inc AS DECIMAL(10, $acc))")]) > 0;
+        $safeInc = (string)(float)$inc;
+        return $query->update([$incField => DB::raw("COALESCE({$incField}, 0) + CAST({$safeInc} AS DECIMAL(20, {$acc}))")]) > 0;
     }
 
     /**

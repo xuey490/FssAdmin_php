@@ -304,7 +304,19 @@ class AttributeRouteLoader
     {
         $defs = [];
         foreach ($method->getAttributes() as $attr) {
-            $inst = $attr->newInstance();
+            // 单个属性实例化失败只跳过该属性：原实现无防护，
+            // 任一属性构造抛异常会导致整站路由加载失败
+            try {
+                $inst = $attr->newInstance();
+            } catch (\Throwable $e) {
+                error_log(sprintf(
+                    '[AttributeRouteLoader] 属性实例化失败已跳过 method=%s attr=%s: %s',
+                    $method->getName(),
+                    $attr->getName(),
+                    $e->getMessage()
+                ));
+                continue;
+            }
 
             if ($inst instanceof Route) {
                 $defs[] = $inst;
@@ -684,10 +696,12 @@ class AttributeRouteLoader
 
 				/*新增黑白名单功能*/
 				// 原有扫描逻辑 + 白名单/黑名单过滤
+				// 配置项经 preg_quote 转义：含正则元字符（如 - . ）时误匹配/编译报错
 				$files = array_filter($files, function($file) {
 					$filename = basename($file);
-					$is_whitelist = empty($this->scan_whitelist) || preg_match('/('.implode('|', $this->scan_whitelist).')/', $filename);
-					$is_blacklist = !empty($this->scan_blacklist) && preg_match('/('.implode('|', $this->scan_blacklist).')/', $filename);
+					$quote = static fn(array $items): string => implode('|', array_map('preg_quote', $items));
+					$is_whitelist = empty($this->scan_whitelist) || preg_match('/('.$quote($this->scan_whitelist).')/', $filename);
+					$is_blacklist = !empty($this->scan_blacklist) && preg_match('/('.$quote($this->scan_blacklist).')/', $filename);
 					return $is_whitelist && !$is_blacklist;
 				});
 				$this->scanned_files_cache = $files;

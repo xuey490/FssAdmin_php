@@ -344,19 +344,20 @@ class BaseLaORMModel extends Model
                 }
             }
 
-            // 2. 自动时间字段填充（仅在 timestamps 启用时生效）
-            if ($model->timestamps) {
-                $now = Carbon::now()->timestamp;
-                $model->fillTimestampFields($now, true);
-            }
+            // 2. 自动时间字段填充（无条件执行）
+            // 不再依赖 $model->timestamps 开关：历史上有大量子模型声明 timestamps=false
+            // 却同时定义了 CREATED_AT/UPDATED_AT 常量，按开关跳过会导致 create_time/
+            // update_time 依赖 DB 默认值或服务层手工赋值。fillTimestampFields 内部有
+            // hasColumnCached 守卫，无时间列的表自动跳过；createdAtColumn/updatedAtColumn
+            // 设为 null 的模型同样不受影响。
+            $now = Carbon::now()->timestamp;
+            $model->fillTimestampFields($now, true);
         });
 
         // 更新事件
         static::updating(function ($model) {
-            if ($model->timestamps) {
-                $now = Carbon::now()->timestamp;
-                $model->fillTimestampFields($now, false);
-            }
+            $now = Carbon::now()->timestamp;
+            $model->fillTimestampFields($now, false);
         });
 
         // 删除后处理
@@ -433,7 +434,7 @@ class BaseLaORMModel extends Model
      * @param \DateTimeInterface $date 日期对象
      * @return string 格式化后的日期字符串
      */
-    protected function serializeDate(\DateTimeInterface $date)
+    protected function serializeDate(\DateTimeInterface $date): string
     {
         return Carbon::instance($date)->format('Y-m-d H:i:s');
     }
@@ -474,11 +475,12 @@ class BaseLaORMModel extends Model
         $table = $this->getTable();
         $cacheKey = 'schema:columns:' . $driver . ':' . $table;
 
+        // 设置 TTL，避免表结构变更后长期使用过期的字段缓存
         return Cache::remember($cacheKey, function () use ($table) {
             return $this->getConnection()
                 ->getSchemaBuilder()
                 ->getColumnListing($table);
-        });
+        }, 3600);
     }
 
     // ================= 字段相关 =================
@@ -743,7 +745,8 @@ class BaseLaORMModel extends Model
      */
     public static function isSoftDeleteEnabled(): bool
     {
-        return in_array(LaSoftDeletes::class, class_uses(static::class));
+        // 使用 class_uses_recursive 确保能识别父类/中间层引入的 SoftDeletes trait
+        return in_array(LaSoftDeletes::class, class_uses_recursive(static::class), true);
     }
 
     // ================= 删除后处理 =================
@@ -809,8 +812,21 @@ class BaseLaORMModel extends Model
      */
     private static function createSnowflakeInstance(): Snowflake
     {
-        $workerId = (int) config('app.snowflake_worker_id', 0);
-        $dataCenterId = (int) config('app.snowflake_datacenter_id', 0);
+        // 未显式配置 worker_id 时按进程 PID 派生（0-31），
+        // 避免常驻多进程共用同一 workerId 导致跨进程生成重复 ID
+        $workerId = config('app.snowflake_worker_id');
+        if ($workerId === null) {
+            $pid = getmypid();
+            $workerId = ($pid !== false && $pid > 0) ? $pid % 32 : 0;
+        }
+
+        $dataCenterId = config('app.snowflake_datacenter_id');
+        if ($dataCenterId === null) {
+            $dataCenterId = 0;
+        }
+
+        $workerId = (int) $workerId;
+        $dataCenterId = (int) $dataCenterId;
 
         // 校验 worker_id 和 datacenter_id 范围（雪花算法标准：0-31）
         if ($workerId < 0 || $workerId > 31 || $dataCenterId < 0 || $dataCenterId > 31) {

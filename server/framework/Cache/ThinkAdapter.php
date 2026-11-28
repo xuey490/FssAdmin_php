@@ -92,8 +92,32 @@ class ThinkAdapter extends AbstractCache implements CacheInterface
      */
     public function set(string $key, mixed $value, \DateInterval|int|null $ttl = null): bool
     {
-        $ttlSeconds = is_int($ttl) ? $ttl : ($ttl ? (int) $ttl->format('%s') : $this->defaultTtl);
-        return $this->driver->set($this->formatKey($key), $value, $ttl ?: $this->defaultTtl);
+        // DateInterval 必须换算为总秒数：原实现 format('%s') 只取秒分量，
+        // PT1H 这类 >60s 的间隔会被算成 0；且 DateInterval 对象不能直接
+        // 传给 think 缓存驱动（需要 int 秒数）
+        if (is_int($ttl)) {
+            $ttlSeconds = $ttl;
+        } elseif ($ttl instanceof \DateInterval) {
+            $ttlSeconds = $this->dateIntervalToSeconds($ttl);
+        } else {
+            $ttlSeconds = $this->defaultTtl;
+        }
+
+        return $this->driver->set($this->formatKey($key), $value, $ttlSeconds);
+    }
+
+    /**
+     * 将 DateInterval 换算为总秒数
+     *
+     * @param \DateInterval $interval 间隔
+     * @return int 总秒数（>=0）
+     */
+    private function dateIntervalToSeconds(\DateInterval $interval): int
+    {
+        $reference = new \DateTimeImmutable('now', new \DateTimeZone('UTC'));
+        $end = $reference->add($interval);
+
+        return max(0, $end->getTimestamp() - $reference->getTimestamp());
     }
 
     /**
