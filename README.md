@@ -24,7 +24,7 @@
 
 欢迎加入 QQ 交流群：
 
-![QQ 交流群](https://v3.phpframe.org/assets/qqgroup-C2pjhKmS.png)
+![QQ 交流群](./qqgroup.png)
 
 ---
 
